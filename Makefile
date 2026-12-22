@@ -1,5 +1,7 @@
 .DEFAULT_GOAL := help
 
+GOAMD64 ?= v3
+
 .PHONY: help build ui release test test-race vet fmt clean
 
 help: ## 显示可用命令
@@ -11,8 +13,8 @@ build: ## 编译全部二进制到 dist/
 ui: ## 构建前端并重新生成内嵌静态资源（web/static_assets.go）
 	sh scripts/gen_bindata.sh
 
-release: ## 交叉编译并打包发布 zip（用法：make release VERSION=v0.4.1）
-	sh scripts/release.sh $(VERSION)
+release: ## 构建 linux/amd64 并打包发布 zip 到 dist/（默认 GOAMD64=v3，可用 GOAMD64=v2 覆盖）
+	GOAMD64=$(GOAMD64) sh scripts/release.sh $(VERSION)
 
 test: ## 运行全部测试
 	go test ./...
