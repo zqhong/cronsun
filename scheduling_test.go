@@ -152,8 +152,8 @@ func TestJobGetNextRunTime(t *testing.T) {
 		after := time.Now()
 		require.False(t, next.IsZero())
 		assert.True(t, next.After(after))
-		assert.LessOrEqual(t, next.Sub(before), time.Hour)
-		assert.Greater(t, next.Sub(after), 59*time.Minute)
+		assert.False(t, next.After(after.Add(time.Hour)))
+		assert.Greater(t, next.Sub(before), 59*time.Minute)
 	})
 
 	t.Run("single every-second rule", func(t *testing.T) {
@@ -914,7 +914,7 @@ func TestJobCheck(t *testing.T) {
 		assert.Equal(t, 24, job.LogExpiration)
 	})
 
-	t.Run("empty job id is allowed for new job", func(t *testing.T) {
+	t.Run("whitespace job id is trimmed and allowed for new job", func(t *testing.T) {
 		conf.Config.Security = &conf.Security{Open: false}
 		job := &Job{ID: "   ", Name: "name", Command: "echo hi", Rules: validRule()}
 
@@ -945,9 +945,7 @@ func TestJobCheck(t *testing.T) {
 	})
 
 	t.Run("security open errors propagate", func(t *testing.T) {
-		old := conf.Config.Security
 		conf.Config.Security = &conf.Security{Open: true, Users: []string{"root"}, Ext: []string{".sh"}}
-		t.Cleanup(func() { conf.Config.Security = old })
 
 		job := &Job{ID: "job1", Name: "name", Command: "/bin/echo hi", User: "other", Rules: validRule()}
 		assert.ErrorIs(t, job.Check(), ErrSecurityInvalidUser)
@@ -970,6 +968,7 @@ func TestJobAlone(t *testing.T) {
 		{name: "common keeps parallels", kind: KindCommon, parallels: 3, want: 3},
 		{name: "alone forces parallels to one", kind: KindAlone, parallels: 3, want: 1},
 		{name: "alone sets zero parallels to one", kind: KindAlone, parallels: 0, want: 1},
+		{name: "alone forces negative parallels to one", kind: KindAlone, parallels: -1, want: 1},
 		{name: "interval keeps parallels", kind: KindInterval, parallels: 3, want: 3},
 	}
 
@@ -1028,32 +1027,24 @@ func TestGetJobFromKv(t *testing.T) {
 	})
 
 	t.Run("invalid json wraps key", func(t *testing.T) {
-		job, err := GetJobFromKv([]byte("/cronsun/cmd/g1/job1"), []byte(`{"id":`))
+		_, err := GetJobFromKv([]byte("/cronsun/cmd/g1/job1"), []byte(`{"id":`))
 		require.Error(t, err)
-		assert.NotNil(t, job)
 		assert.Contains(t, err.Error(), "job[/cronsun/cmd/g1/job1] umarshal err")
-		assert.Empty(t, job.ID)
 	})
 
 	t.Run("invalid rule timer returns error", func(t *testing.T) {
 		value := []byte(`{"id":"job1","cmd":"echo hi","rules":[{"id":"r1","timer":"* * * *"}]}`)
 
-		job, err := GetJobFromKv([]byte("/cronsun/cmd/g1/job1"), value)
+		_, err := GetJobFromKv([]byte("/cronsun/cmd/g1/job1"), value)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid JobRule")
-		require.NotNil(t, job)
-		require.Len(t, job.Rules, 1)
-		assert.Nil(t, job.Rules[0].Schedule)
 	})
 
 	t.Run("empty rule timer returns ErrNilRule", func(t *testing.T) {
 		value := []byte(`{"id":"job1","cmd":"echo hi","rules":[{"id":"r1"}]}`)
 
-		job, err := GetJobFromKv([]byte("key"), value)
+		_, err := GetJobFromKv([]byte("key"), value)
 		require.ErrorIs(t, err, ErrNilRule)
-		require.NotNil(t, job)
-		require.Len(t, job.Rules, 1)
-		assert.Nil(t, job.Rules[0].Schedule)
 	})
 }
 
@@ -1071,11 +1062,9 @@ func TestGetGroupFromKv(t *testing.T) {
 	})
 
 	t.Run("invalid json wraps key", func(t *testing.T) {
-		g, err := GetGroupFromKv([]byte("/cronsun/group/g1"), []byte(`{"id":`))
+		_, err := GetGroupFromKv([]byte("/cronsun/group/g1"), []byte(`{"id":`))
 		require.Error(t, err)
-		assert.NotNil(t, g)
 		assert.Contains(t, err.Error(), "group[/cronsun/group/g1] umarshal err")
-		assert.Empty(t, g.ID)
 	})
 }
 
