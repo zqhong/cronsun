@@ -1,6 +1,7 @@
 package node
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/robfig/cron/v3"
@@ -8,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/shunfei/cronsun"
+	"github.com/shunfei/cronsun/conf"
 )
 
 func newTestNode() *Node {
@@ -361,6 +363,72 @@ func TestNodeModJob(t *testing.T) {
 		require.Contains(t, n.link["g1"], "job1")
 		assert.Equal(t, map[string]bool{"r1": true, "r3": true}, n.link["g1"]["job1"].rules)
 	})
+
+	t.Run("updated job no longer matching node keeps jobs entry", func(t *testing.T) {
+		n := newTestNode()
+		n.groups["g1"] = &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
+		oldRule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+		oldJob := newTestJob("job1", "jobgroup", oldRule)
+		n.addJob(oldJob, false)
+		require.Contains(t, n.jobs, "job1")
+		require.Len(t, n.cmds, 1)
+		require.Len(t, n.Entries(), 1)
+
+		newRule := mustTestRule(t, "r1", "* * * * * *", nil, []string{"node2"}, nil)
+		updated := newTestJob("job1", "jobgroup", newRule)
+		n.modJob(updated)
+
+		// 当前实现只更新 cmds 和 link，不会把 job 从 jobs 中移除
+		assert.Same(t, oldJob, n.jobs["job1"])
+		assert.False(t, n.jobs["job1"].IsRunOn("node1", n.groups))
+		assert.Empty(t, n.cmds)
+		assert.Empty(t, n.cronEntryIDIndex)
+		assert.Empty(t, n.Entries())
+		assert.NotContains(t, n.link["g1"], "job1")
+	})
+
+	t.Run("updates existing job to paused", func(t *testing.T) {
+		n := newTestNode()
+		n.groups["g1"] = &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
+		oldRule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+		oldJob := newTestJob("job1", "jobgroup", oldRule)
+		n.addJob(oldJob, false)
+		require.Len(t, n.cmds, 1)
+		require.Len(t, n.Entries(), 1)
+
+		newRule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+		updated := newTestJob("job1", "jobgroup", newRule)
+		updated.Pause = true
+		n.modJob(updated)
+
+		assert.Same(t, oldJob, n.jobs["job1"])
+		assert.True(t, n.jobs["job1"].Pause)
+		assert.Empty(t, n.cmds)
+		assert.Empty(t, n.cronEntryIDIndex)
+		assert.Empty(t, n.Entries())
+		require.Contains(t, n.link["g1"], "job1")
+	})
+
+	t.Run("updates existing job keeping cron entry when timer unchanged", func(t *testing.T) {
+		n := newTestNode()
+		n.groups["g1"] = &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
+		oldRule := mustTestRule(t, "r1", "0 * * * * *", []string{"g1"}, nil, nil)
+		oldJob := newTestJob("job1", "jobgroup", oldRule)
+		n.addJob(oldJob, false)
+		entryID := n.cronEntryIDIndex["job1r1"]
+		require.Len(t, n.Entries(), 1)
+
+		newRule := mustTestRule(t, "r1", "0 * * * * *", []string{"g1"}, nil, nil)
+		updated := newTestJob("job1", "jobgroup", newRule)
+		updated.Name = "updated name"
+		n.modJob(updated)
+
+		assert.Equal(t, entryID, n.cronEntryIDIndex["job1r1"])
+		assert.Len(t, n.Entries(), 1)
+		assert.Equal(t, "updated name", n.jobs["job1"].Name)
+		assert.Equal(t, "0 * * * * *", n.cmds["job1r1"].Timer)
+		assert.Same(t, newRule, n.cmds["job1r1"].JobRule)
+	})
 }
 
 func TestNodeCmdLifecycle(t *testing.T) {
@@ -619,6 +687,53 @@ func TestNodeGroups(t *testing.T) {
 		assert.Empty(t, n.Entries())
 	})
 
+	t.Run("delGroup keeps cmds from other rules of same job", func(t *testing.T) {
+		n := newTestNode()
+		n.addGroup(&cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}})
+		directRule := mustTestRule(t, "r1", "* * * * * *", nil, []string{"node1"}, nil)
+		groupRule := mustTestRule(t, "r2", "0 * * * * *", []string{"g1"}, nil, nil)
+		job := newTestJob("job1", "jobgroup", directRule, groupRule)
+		n.addJob(job, false)
+		require.Len(t, n.cmds, 2)
+		entryR1 := n.cronEntryIDIndex["job1r1"]
+		require.Len(t, n.Entries(), 2)
+
+		n.delGroup("g1")
+
+		assert.NotContains(t, n.groups, "g1")
+		assert.NotContains(t, n.link, "g1")
+		require.Len(t, n.cmds, 1)
+		assert.Contains(t, n.cmds, "job1r1")
+		assert.NotContains(t, n.cmds, "job1r2")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
+		assert.NotContains(t, n.cronEntryIDIndex, "job1r2")
+		assert.Len(t, n.Entries(), 1)
+	})
+
+	t.Run("delGroup keeps cmd from same rule via another group", func(t *testing.T) {
+		n := newTestNode()
+		n.addGroup(&cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}})
+		n.addGroup(&cronsun.Group{ID: "g2", NodeIDs: []string{"node1"}})
+		rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1", "g2"}, nil, nil)
+		job := newTestJob("job1", "jobgroup", rule)
+		n.addJob(job, false)
+		require.Len(t, n.cmds, 1)
+		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.link["g2"], "job1")
+		entryR1 := n.cronEntryIDIndex["job1r1"]
+
+		n.delGroup("g1")
+
+		assert.NotContains(t, n.groups, "g1")
+		assert.Contains(t, n.groups, "g2")
+		assert.NotContains(t, n.link, "g1")
+		require.Contains(t, n.link["g2"], "job1")
+		require.Len(t, n.cmds, 1)
+		assert.Contains(t, n.cmds, "job1r1")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
+		assert.Len(t, n.Entries(), 1)
+	})
+
 	t.Run("delGroup handles empty link and unknown group", func(t *testing.T) {
 		n := newTestNode()
 		group := &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
@@ -667,4 +782,30 @@ func TestNodeExecutCsctlCmdInvalid(t *testing.T) {
 		err := n.executCsctlCmd(key, []byte(`{"Cmd":99}`))
 		assert.ErrorIs(t, err, cronsun.ErrInvalidNodeCmd)
 	})
+}
+
+func TestNewNode(t *testing.T) {
+	cfg := &conf.Conf{
+		UUIDFile: filepath.Join(t.TempDir(), "uuid"),
+		TTL:      10,
+	}
+
+	n, err := NewNode(cfg)
+	require.NoError(t, err)
+	require.NotNil(t, n.cronEntryIDIndex)
+	require.NotNil(t, n.groups)
+	require.NotNil(t, n.jobs)
+	require.NotNil(t, n.cmds)
+	require.NotNil(t, n.link)
+	require.NotNil(t, n.delIDs)
+
+	rule := mustTestRule(t, "r1", "* * * * * *", nil, nil, nil)
+	job := newTestJob("job1", "jobgroup", rule)
+	n.addCmd(&cronsun.Cmd{Job: job, JobRule: rule}, false)
+	assert.Contains(t, n.cronEntryIDIndex, "job1r1")
+	assert.Contains(t, n.cmds, "job1r1")
+
+	group := &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
+	n.addGroup(group)
+	assert.Same(t, group, n.groups["g1"])
 }

@@ -148,5 +148,5 @@ func TestNode_modCmd(t *testing.T) {
 	newEntryID, exists := n.cronEntryIDIndex[updatedCmd.GetID()]
 	assert.True(t, exists)
 
-	assert.NotEqual(t, t, oldEntryID, newEntryID)
+	assert.NotEqual(t, oldEntryID, newEntryID)
 }

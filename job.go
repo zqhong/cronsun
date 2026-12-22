@@ -220,8 +220,8 @@ func (c *Cmd) lockTTL() int64 {
 		return ttl
 	}
 
-	cost := c.AvgTime / 1e3
-	if c.AvgTime/1e3-cost*1e3 > 0 {
+	cost := c.AvgTime / 1000
+	if c.AvgTime%1000 > 0 {
 		cost++
 	}
 	// 如果执行间隔时间不大于执行时间，把过期时间设置为执行时间的下限-1

@@ -15,9 +15,7 @@ import (
 func mustSchedule(t *testing.T, spec string) cron.Schedule {
 	t.Helper()
 
-	sch, err := cron.NewParser(
-		cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
-	).Parse(spec)
+	sch, err := jobRuleParser.Parse(spec)
 	require.NoError(t, err)
 	return sch
 }
@@ -28,7 +26,7 @@ func TestJobRuleValid(t *testing.T) {
 		rule := &JobRule{Timer: "not a valid timer", Schedule: sch}
 
 		require.NoError(t, rule.Valid())
-		assert.Equal(t, sch, rule.Schedule)
+		assert.Same(t, sch, rule.Schedule)
 	})
 
 	t.Run("empty timer returns ErrNilRule", func(t *testing.T) {
@@ -105,6 +103,36 @@ func TestJobGetNextRunTime(t *testing.T) {
 		assert.True(t, job.GetNextRunTime().IsZero())
 	})
 
+	t.Run("invalid timer after valid timer keeps valid next time", func(t *testing.T) {
+		before := time.Now()
+		job := &Job{Rules: []*JobRule{
+			{ID: "r1", Timer: "* * * * * *"},
+			{ID: "r2", Timer: "invalid"},
+		}}
+
+		next := job.GetNextRunTime()
+		after := time.Now()
+		require.False(t, next.IsZero())
+		assert.True(t, next.After(before))
+		assert.False(t, next.After(after.Add(time.Second)))
+	})
+
+	t.Run("seven field timer returns zero time", func(t *testing.T) {
+		job := &Job{Rules: []*JobRule{{ID: "r1", Timer: "0 0 * * * * *"}}}
+		assert.True(t, job.GetNextRunTime().IsZero())
+	})
+
+	t.Run("descriptor rule", func(t *testing.T) {
+		before := time.Now()
+		job := &Job{Rules: []*JobRule{{ID: "r1", Timer: "@hourly"}}}
+
+		next := job.GetNextRunTime()
+		after := time.Now()
+		require.False(t, next.IsZero())
+		assert.True(t, next.After(before))
+		assert.False(t, next.After(after.Add(time.Hour)))
+	})
+
 	t.Run("single every-second rule", func(t *testing.T) {
 		before := time.Now()
 		job := &Job{Rules: []*JobRule{{ID: "r1", Timer: "* * * * * *"}}}
@@ -116,7 +144,22 @@ func TestJobGetNextRunTime(t *testing.T) {
 		assert.False(t, next.After(after.Add(time.Second)))
 	})
 
-	t.Run("multiple rules returns earliest next time", func(t *testing.T) {
+	t.Run("multiple rules earliest is first rule", func(t *testing.T) {
+		before := time.Now()
+		job := &Job{Rules: []*JobRule{
+			{ID: "r1", Timer: "* * * * * *"},
+			{ID: "r2", Timer: "0 0 1 1 *"},
+		}}
+
+		next := job.GetNextRunTime()
+		after := time.Now()
+		require.False(t, next.IsZero())
+		assert.True(t, next.After(before))
+		assert.False(t, next.After(after.Add(time.Second)))
+	})
+
+	t.Run("multiple rules earliest is later rule", func(t *testing.T) {
+		before := time.Now()
 		job := &Job{Rules: []*JobRule{
 			{ID: "r1", Timer: "0 0 1 1 *"},
 			{ID: "r2", Timer: "* * * * * *"},
@@ -126,6 +169,7 @@ func TestJobGetNextRunTime(t *testing.T) {
 		next := job.GetNextRunTime()
 		after := time.Now()
 		require.False(t, next.IsZero())
+		assert.True(t, next.After(before))
 		assert.False(t, next.After(after.Add(time.Second)))
 	})
 
@@ -207,6 +251,38 @@ func TestCmdLockTTL(t *testing.T) {
 			avgTime: 5000,
 			lockTTL: 300,
 			want:    55,
+		},
+		{
+			name:    "common subtracts partial avg time rounded up",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 5500,
+			lockTTL: 300,
+			want:    54,
+		},
+		{
+			name:    "common rounds sub-second avg time up",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 500,
+			lockTTL: 300,
+			want:    59,
+		},
+		{
+			name:    "common avg time just under period falls back to minimum",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 59500,
+			lockTTL: 300,
+			want:    2,
+		},
+		{
+			name:    "common ignores negative avg time",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: -500,
+			lockTTL: 300,
+			want:    60,
 		},
 		{
 			name:    "avg time longer than period keeps period",
@@ -296,10 +372,11 @@ func TestCmdLockTTL(t *testing.T) {
 		assert.Equal(t, KindInterval, lk.kind)
 		assert.Equal(t, int64(58), lk.ttl)
 		assert.NotNil(t, lk.done)
-		assert.Equal(t, cmd.Kind, lk.kind)
 	})
 }
 
+// 超出 Parallels 的分支会调用 j.Fail 写入执行日志并发送通知，依赖存储，
+// 这里只覆盖允许执行与计数回收路径。
 func TestJobLimitUnlimit(t *testing.T) {
 	t.Run("disabled parallelism", func(t *testing.T) {
 		job := &Job{}
@@ -495,6 +572,8 @@ func TestJobCmdsAndIsRunOn(t *testing.T) {
 		cmds := job.Cmds("n1", groups)
 		require.NotNil(t, cmds)
 		assert.Empty(t, cmds)
+		// 当前 IsRunOn 不检查 Pause，仅用于判断节点是否命中规则
+		assert.True(t, job.IsRunOn("n1", groups))
 	})
 }
 
@@ -619,6 +698,17 @@ func TestJobValid(t *testing.T) {
 		}
 		assert.NoError(t, job.Valid())
 		assert.Equal(t, []string{"/opt/run.sh", "hello"}, job.cmd)
+	})
+
+	t.Run("security open with empty lists allows any user and command", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: true}
+
+		job := &Job{
+			Command: "/bin/echo hello",
+			User:    "anyone",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		assert.NoError(t, job.Valid())
 	})
 }
 

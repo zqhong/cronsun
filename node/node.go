@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"strconv"
@@ -70,8 +71,10 @@ func NewNode(cfg *conf.Conf) (n *Node, err error) {
 		},
 		Cron: cron.New(cron.WithSeconds()),
 
-		jobs: make(Jobs, 8),
-		cmds: make(map[string]*cronsun.Cmd),
+		jobs:             make(Jobs, 8),
+		groups:           make(Groups),
+		cmds:             make(map[string]*cronsun.Cmd),
+		cronEntryIDIndex: make(map[string]cron.EntryID),
 
 		link:   newLink(8),
 		delIDs: make(map[string]bool, 8),
@@ -345,12 +348,15 @@ func (n *Node) addGroup(g *cronsun.Group) {
 func (n *Node) delGroup(id string) {
 	// delete job first
 	defer n.link.delGroup(id)
-	defer delete(n.groups, id)
 
 	jobLinks := n.link[id]
 	if len(jobLinks) == 0 {
+		delete(n.groups, id)
 		return
 	}
+
+	prevGroups := maps.Clone(n.groups)
+	delete(n.groups, id)
 
 	for jID := range jobLinks {
 		job, ok := n.jobs[jID]
@@ -359,12 +365,13 @@ func (n *Node) delGroup(id string) {
 			continue
 		}
 
+		prevCmds := job.Cmds(n.ID, prevGroups)
 		cmds := job.Cmds(n.ID, n.groups)
-		if len(cmds) == 0 {
-			continue
+		for cmdID := range cmds {
+			delete(prevCmds, cmdID)
 		}
 
-		for _, cmd := range cmds {
+		for _, cmd := range prevCmds {
 			n.delCmd(cmd)
 		}
 	}
