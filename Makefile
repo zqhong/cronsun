@@ -1,8 +1,9 @@
 .DEFAULT_GOAL := help
 
 GOAMD64 ?= v3
+DOCKER_COMPOSE ?= docker-compose
 
-.PHONY: help build ui release test test-race cover vet lint lint-fix fmt clean
+.PHONY: help build ui release test test-race test-integration cover vet lint lint-fix fmt clean
 
 help: ## 显示可用命令
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z_-]+:.*## / {printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -21,6 +22,10 @@ test: ## 运行全部测试
 
 test-race: ## 运行全部测试并开启竞态检测
 	go test -race ./...
+
+test-integration: ## 启动 etcd/mongo 并运行接口级集成测试
+	$(DOCKER_COMPOSE) up -d --wait
+	go test -tags=integration -count=1 ./web/...
 
 cover: ## 运行全部测试并生成覆盖率报告（dist/cover.html）
 	@mkdir -p dist
