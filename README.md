@@ -1,111 +1,55 @@
-# cronsun [![Build Status](https://travis-ci.org/shunfei/cronsun.svg?branch=master)](https://travis-ci.org/shunfei/cronsun)
+# cronsun
 
-`cronsun` is a distributed cron-style job system. It's similar with `crontab` on stand-alone `*nix`.
+`cronsun` 是一个分布式任务系统，单个节点和 `*nix` 机器上的 `crontab` 近似。
+支持集中管理多台机器上的定时任务、任务失败告警，安装简单，使用方便。
 
-[简体中文](README_ZH.md)
+## 特性
 
-## Purpose
+- 集中管理多台服务器上的定时任务，调度时间粒度支持到秒
+- 任务失败自动重试，多节点故障自动转移
+- Web 管理界面，支持任务日志查看
+- 任务失败邮件告警，也支持自定义 HTTP 告警接口
+- 登录认证与账号管理（默认账号/密码：`admin@admin.com` / `admin`）
+- 可选安全限制：限定可执行用户与脚本扩展名
 
-The goal of this project is to make it much easier to manage jobs on lots of machines and provides high availability.
-`cronsun` is different from [Azkaban](https://azkaban.github.io/), [Chronos](https://mesos.github.io/chronos/), [Airflow](https://airflow.incubator.apache.org/).
-
-## Features
-
-- Easy manage jobs on multiple machines
-- Management panel
-- Mail service
-- Multi-language support
-- Simple authentication and accounts manager(default administrator email and password: admin@admin.com/admin)
-
-## Status
-
-`cronsun` has been tested in production for years on hundreds of servers. 
-Although the current version is not release as an stable version, but we think it is completely available for the production environment.
-We encourage you to try it, it's easy to use, see how it works for you. We believe you will like this tool.
-
-
-## Architecture
+## 架构
 
 ```
-                                                [web]
-                                                  |
-                                     --------------------------
-           (add/del/update/exec jobs)|                        |(query job exec result)
-                              [SQL: sqlite3/mysql/pg]         |
-                                     |                        ^
-                            --------------------              |
-                            |        |         |              |
-                         [node.1]  [node.2]  [node.n]         |
-             (job exec fail)|        |         |              |
-          [send mail]<-----------------------------------------(job exec result)
-
+                    [cronweb]
+                       │
+            [SQL: sqlite3/mysql/postgres]
+                       │
+           ┌───────────┼───────────┐
+        [cronnode] [cronnode] [cronnode]
 ```
 
+任务、节点等状态统一存储在 SQL 数据库中，`cronnode` 负责调度和执行任务。
 
-## Security
+## 快速开始
 
-`cronsun` support security with `security.json` config. When `open=true`， job command is only allow local files with special extension on the node.
+1. 准备数据库：`sqlite3`（仅单机部署）或 `mysql` / `postgres`（多节点集群必须使用）。
+2. 修改 `conf/sql.json`（参考 `conf/files/sql.json.sample`）；多节点集群需将 `conf/base.json` 中的 `Cluster` 设为 `true`。
+3. 启动服务：
 
-```json
-{
-    "open": true,
-    "#users": "allowed execution users",
-    "users": [
-        "www", "db"
-    ],
-    "#ext": "allowed execution file extensions",
-    "ext": [
-        ".cron.sh", ".cron.py"
-    ]
-}
+   ```bash
+   ./cronnode -conf conf/base.json
+   ./cronweb -conf conf/base.json
+   ```
+
+4. 访问 `http://127.0.0.1:7079/ui/`，使用 `admin@admin.com` / `admin` 登录。
+
+其余配置见 `conf/files/*.json.sample`。
+
+## 构建
+
+要求 Go >= 1.27。
+
+```bash
+make build      # 编译 cronnode、cronweb、csctl 到 dist/
+make test       # 运行全部测试
+make lint       # 运行静态检查
+make ui         # 构建前端并更新内嵌资源
+make release VERSION=vX.Y.Z  # 打包发布
 ```
 
-## Getting started
-
-### Setup / installation
-
-Install from binary [latest release](https://github.com/shunfei/cronsun/releases/latest)
-
-Or build from source, require `go >= 1.11+`.
-> NOTE: The branch `master` is not in stable, using Cronsun for production please checkout corresponding tags.
-
-```
-export GO111MODULE=on
-go get -u github.com/shunfei/cronsun
-cd $GOPATH/src/github.com/shunfei/cronsun
-go mod vendor
-sh scripts/build.sh
-```
-
-### Run
-
-1. Prepare a SQL database: `sqlite3` (single-machine deployment only), `mysql`, or `postgres`
-2. Update the SQL configuration in `conf/sql.json` (see `conf/files/sql.json.sample`; SQLite3 cannot be shared across machines, use MySQL/PostgreSQL for a multi-node cluster)
-3. Start cronnode: `./cronnode -conf conf/base.json`, start cronweb: `./cronweb -conf conf/base.json`
-4. Open `http://127.0.0.1:7079` in browser
-5. Login with username `admin@admin.com` and password `admin`
-
-## Screenshot
-
-**Brief**:
-
-![](doc/img/Cronsun_dashboard_en.png)
-
-**Exec result**:
-
-![](doc/img/Cronsun_log_list_en.png)
-![](doc/img/Cronsun_log_item_en.png)
-
-**Job**:
-
-![](doc/img/Cronsun_job_list_en.png)
-
-![](doc/img/Cronsun_job_new_en.png)
-
-**Node**:
-
-![](doc/img/Cronsun_node_en.png)
-
-## Credits
-
-cron is base on [robfig/cron](https://github.com/robfig/cron)
+`csctl` 提供备份、恢复、导入、升级、节点查询等运维命令。
