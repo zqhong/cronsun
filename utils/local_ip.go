@@ -1,7 +1,7 @@
 package utils
 
 import (
-	"fmt"
+	"errors"
 	"net"
 )
 
@@ -27,5 +27,5 @@ func LocalIP() (net.IP, error) {
 			}
 		}
 	}
-	return nil, fmt.Errorf("cannot find local IP address")
+	return nil, errors.New("cannot find local IP address")
 }

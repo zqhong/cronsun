@@ -2,13 +2,14 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 
 	"github.com/gorilla/mux"
-	"go.etcd.io/etcd/client/v3"
+	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
@@ -22,7 +23,7 @@ func (j *Job) GetJob(ctx *Context) {
 	job, err := cronsun.GetJob(vars["group"], vars["id"])
 	var statusCode int
 	if err != nil {
-		if err == cronsun.ErrNotFound {
+		if errors.Is(err, cronsun.ErrNotFound) {
 			statusCode = http.StatusNotFound
 		} else {
 			statusCode = http.StatusInternalServerError
@@ -90,9 +91,9 @@ func (j *Job) updateJobStatus(group, id string, isPause bool) (*cronsun.Job, err
 }
 
 func (j *Job) BatchChangeJobStatus(ctx *Context) {
-	var jobIds []string
+	var jobIDs []string
 	decoder := json.NewDecoder(ctx.R.Body)
-	err := decoder.Decode(&jobIds)
+	err := decoder.Decode(&jobIDs)
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
@@ -112,8 +113,8 @@ func (j *Job) BatchChangeJobStatus(ctx *Context) {
 	}
 
 	var updated int
-	for i := range jobIds {
-		id := strings.Split(jobIds[i], "/") // [Group, ID]
+	for i := range jobIDs {
+		id := strings.Split(jobIDs[i], "/") // [Group, ID]
 		if len(id) != 2 || id[0] == "" || id[1] == "" {
 			continue
 		}
@@ -125,11 +126,11 @@ func (j *Job) BatchChangeJobStatus(ctx *Context) {
 		updated++
 	}
 
-	outJSON(ctx.W, fmt.Sprintf("%d of %d updated.", updated, len(jobIds)))
+	outJSON(ctx.W, fmt.Sprintf("%d of %d updated.", updated, len(jobIDs)))
 }
 
 func (j *Job) UpdateJob(ctx *Context) {
-	var job = &struct {
+	job := &struct {
 		*cronsun.Job
 		OldGroup string `json:"oldGroup"`
 	}{}
@@ -148,8 +149,8 @@ func (j *Job) UpdateJob(ctx *Context) {
 	}
 
 	var deleteOldKey string
-	var successCode = http.StatusOK
-	if len(job.ID) == 0 {
+	successCode := http.StatusOK
+	if job.ID == "" {
 		successCode = http.StatusCreated
 		job.ID = cronsun.NextID()
 	} else {
@@ -167,7 +168,7 @@ func (j *Job) UpdateJob(ctx *Context) {
 
 	// remove old key
 	// it should be before the put method
-	if len(deleteOldKey) > 0 {
+	if deleteOldKey != "" {
 		if _, err = cronsun.DefalutClient.Delete(deleteOldKey); err != nil {
 			log.Errorf("failed to remove old job key[%s], err: %s.", deleteOldKey, err.Error())
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -191,15 +192,15 @@ func (j *Job) GetGroups(ctx *Context) {
 		return
 	}
 
-	var cmdKeyLen = len(conf.Config.Cmd)
-	var groupMap = make(map[string]bool, 8)
+	cmdKeyLen := len(conf.Config.Cmd)
+	groupMap := make(map[string]bool, 8)
 
 	for i := range resp.Kvs {
 		ss := strings.Split(string(resp.Kvs[i].Key)[cmdKeyLen:], "/")
 		groupMap[ss[0]] = true
 	}
 
-	var groupList = make([]string, 0, len(groupMap))
+	groupList := make([]string, 0, len(groupMap))
 	for k := range groupMap {
 		groupList = append(groupList, k)
 	}
@@ -211,8 +212,8 @@ func (j *Job) GetGroups(ctx *Context) {
 func (j *Job) GetList(ctx *Context) {
 	group := getStringVal("group", ctx.R)
 	node := getStringVal("node", ctx.R)
-	var prefix = conf.Config.Cmd
-	if len(group) != 0 {
+	prefix := conf.Config.Cmd
+	if group != "" {
 		prefix += group
 	}
 
@@ -229,7 +230,7 @@ func (j *Job) GetList(ctx *Context) {
 	}
 
 	var nodeGroupMap map[string]*cronsun.Group
-	if len(node) > 0 {
+	if node != "" {
 		nodeGrouplist, err := cronsun.GetNodeGroups()
 		if err != nil {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -241,8 +242,8 @@ func (j *Job) GetList(ctx *Context) {
 		}
 	}
 
-	var jobIds []string
-	var jobList = make([]*jobStatus, 0, resp.Count)
+	var jobIDs []string
+	jobList := make([]*jobStatus, 0, resp.Count)
 	for i := range resp.Kvs {
 		job := cronsun.Job{}
 		err = json.Unmarshal(resp.Kvs[i].Value, &job)
@@ -251,16 +252,16 @@ func (j *Job) GetList(ctx *Context) {
 			return
 		}
 
-		if len(node) > 0 && !job.IsRunOn(node, nodeGroupMap) {
+		if node != "" && !job.IsRunOn(node, nodeGroupMap) {
 			continue
 		}
 		jobList = append(jobList, &jobStatus{Job: &job})
-		jobIds = append(jobIds, job.ID)
+		jobIDs = append(jobIDs, job.ID)
 	}
 
-	m, err := cronsun.GetJobLatestLogListByJobIds(jobIds)
+	m, err := cronsun.GetJobLatestLogListByJobIDs(jobIDs)
 	if err != nil {
-		log.Errorf("GetJobLatestLogListByJobIds error: %s", err.Error())
+		log.Errorf("GetJobLatestLogListByJobIDs error: %s", err.Error())
 	} else {
 		for i := range jobList {
 			jobList[i].LatestStatus = m[jobList[i].ID]
@@ -281,7 +282,7 @@ func (j *Job) GetJobNodes(ctx *Context) {
 	job, err := cronsun.GetJob(vars["group"], vars["id"])
 	var statusCode int
 	if err != nil {
-		if err == cronsun.ErrNotFound {
+		if errors.Is(err, cronsun.ErrNotFound) {
 			statusCode = http.StatusNotFound
 		} else {
 			statusCode = http.StatusInternalServerError
@@ -299,7 +300,7 @@ func (j *Job) GetJobNodes(ctx *Context) {
 	}
 
 	for i := range job.Rules {
-		inNodes := append(nodes, job.Rules[i].NodeIDs...)
+		inNodes := append([]string{}, job.Rules[i].NodeIDs...)
 		for _, gid := range job.Rules[i].GroupIDs {
 			if g, ok := groups[gid]; ok {
 				inNodes = append(inNodes, g.NodeIDs...)
@@ -317,7 +318,7 @@ func (j *Job) JobExecute(ctx *Context) {
 	vars := mux.Vars(ctx.R)
 	group := strings.TrimSpace(vars["group"])
 	id := strings.TrimSpace(vars["id"])
-	if len(group) == 0 || len(id) == 0 {
+	if group == "" || id == "" {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "Invalid job id or group.")
 		return
 	}
@@ -334,9 +335,9 @@ func (j *Job) JobExecute(ctx *Context) {
 
 func (j *Job) GetExecutingJob(ctx *Context) {
 	opt := &ProcFetchOptions{
-		Groups:  getStringArrayFromQuery("groups", ",", ctx.R),
-		NodeIds: getStringArrayFromQuery("nodes", ",", ctx.R),
-		JobIds:  getStringArrayFromQuery("jobs", ",", ctx.R),
+		Groups:  getStringArrayFromQuery("groups", ctx.R),
+		NodeIDs: getStringArrayFromQuery("nodes", ctx.R),
+		JobIDs:  getStringArrayFromQuery("jobs", ctx.R),
 	}
 
 	gresp, err := cronsun.DefalutClient.Get(conf.Config.Proc, clientv3.WithPrefix())
@@ -345,7 +346,7 @@ func (j *Job) GetExecutingJob(ctx *Context) {
 		return
 	}
 
-	var list = make([]*processInfo, 0, 8)
+	list := make([]*processInfo, 0, 8)
 	for i := range gresp.Kvs {
 		proc, err := cronsun.GetProcFromKey(string(gresp.Kvs[i].Key))
 		if err != nil {
@@ -358,7 +359,7 @@ func (j *Job) GetExecutingJob(ctx *Context) {
 		}
 
 		val := string(gresp.Kvs[i].Value)
-		var pv = &cronsun.ProcessVal{}
+		pv := &cronsun.ProcessVal{}
 		err = json.Unmarshal([]byte(val), pv)
 		if err != nil {
 			log.Errorf("Failed to unmarshal ProcessVal from val: %s", err.Error())
@@ -406,7 +407,7 @@ func (j *Job) KillExecutingJob(ctx *Context) {
 		return
 	}
 
-	var procVal = &cronsun.ProcessVal{}
+	procVal := &cronsun.ProcessVal{}
 	err = json.Unmarshal(resp.Kvs[0].Value, &procVal)
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -436,8 +437,8 @@ func (j *Job) KillExecutingJob(ctx *Context) {
 
 type ProcFetchOptions struct {
 	Groups  []string
-	NodeIds []string
-	JobIds  []string
+	NodeIDs []string
+	JobIDs  []string
 }
 
 func (opt *ProcFetchOptions) Match(proc *cronsun.Process) bool {
@@ -445,12 +446,11 @@ func (opt *ProcFetchOptions) Match(proc *cronsun.Process) bool {
 		return false
 	}
 
-	if len(opt.JobIds) > 0 && !InStringArray(proc.JobID, opt.JobIds) {
+	if len(opt.JobIDs) > 0 && !InStringArray(proc.JobID, opt.JobIDs) {
 		return false
-
 	}
 
-	if len(opt.NodeIds) > 0 && !InStringArray(proc.NodeID, opt.NodeIds) {
+	if len(opt.NodeIDs) > 0 && !InStringArray(proc.NodeID, opt.NodeIDs) {
 		return false
 	}
 

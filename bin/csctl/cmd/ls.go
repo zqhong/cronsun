@@ -3,8 +3,9 @@ package cmd
 import (
 	"fmt"
 
-	"github.com/shunfei/cronsun"
 	"github.com/spf13/cobra"
+
+	"github.com/shunfei/cronsun"
 )
 
 var all bool
@@ -25,11 +26,11 @@ var LsCmd = &cobra.Command{
 
 		nodes, err := cronsun.GetNodes()
 		if err != nil {
-			ea.Exit(err.Error())
+			ea.Exitf(err.Error())
 		}
 
 		fmt.Print("ID")
-		for i := 0; i < 5; i++ {
+		for range 5 {
 			fmt.Print("\t")
 		}
 		fmt.Print("ip\t\t\t")

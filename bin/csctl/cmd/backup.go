@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"runtime"
@@ -12,7 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.etcd.io/etcd/client/v3"
+	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
@@ -28,24 +29,24 @@ var BackupCmd = &cobra.Command{
 	Short: "backup job & group data",
 	Run: func(cmd *cobra.Command, args []string) {
 		var err error
-		var ea = NewExitAction()
+		ea := NewExitAction()
 
 		backupDir = strings.TrimSpace(backupDir)
-		if len(backupDir) > 0 {
-			err = os.MkdirAll(backupDir, 0755)
+		if backupDir != "" {
+			err = os.MkdirAll(backupDir, 0o750)
 			if err != nil {
-				ea.Exit("failed to make directory %s, err: %s", backupDir, err)
+				ea.Exitf("failed to make directory %s, err: %s", backupDir, err)
 			}
 		}
 
 		backupFile = strings.TrimSpace(backupFile)
-		if len(backupFile) == 0 {
+		if backupFile == "" {
 			backupFile = time.Now().Format("20060102_150405")
 		}
 		backupFile += ".zip"
 
 		name := path.Join(backupDir, backupFile)
-		f, err := os.OpenFile(name, os.O_TRUNC|os.O_CREATE|os.O_WRONLY, 0600)
+		f, err := os.OpenFile(name, os.O_TRUNC|os.O_CREATE|os.O_WRONLY, 0o600)
 		ea.ExitOnErr(err)
 		ea.Defer = func() {
 			_ = f.Close()
@@ -54,7 +55,7 @@ var BackupCmd = &cobra.Command{
 			}
 		}
 
-		var waitForStore = [][]string{
+		waitForStore := [][]string{
 			// [file name in  ZIP archive, key prefix in etcd]
 			{"job", conf.Config.Cmd},
 			{"node_group", conf.Config.Group},
@@ -88,11 +89,11 @@ func NewExitAction() *ExitAction {
 func (ea *ExitAction) ExitOnErr(err error) {
 	if err != nil {
 		_, f, l, _ := runtime.Caller(1)
-		ea.Exit("%s line %d: %s", f, l, err.Error())
+		ea.Exitf("%s line %d: %s", f, l, err.Error())
 	}
 }
 
-func (ea *ExitAction) Exit(format string, v ...interface{}) {
+func (ea *ExitAction) Exitf(format string, v ...any) {
 	if ea.Defer != nil {
 		ea.Defer()
 	}
@@ -105,22 +106,26 @@ func (ea *ExitAction) Exit(format string, v ...interface{}) {
 	os.Exit(1)
 }
 
-var (
-	sizeBuf = make([]byte, 2+4) // key length(uint16) + value length(uint32)
-)
+var sizeBuf = make([]byte, 2+4) // key length(uint16) + value length(uint32)
 
 func storeKvs(w io.Writer, keyPrefix string) error {
 	gresp, err := cronsun.DefalutClient.Get(keyPrefix, clientv3.WithPrefix())
 	if err != nil {
-		return fmt.Errorf("failed to fetch %s from etcd: %s", keyPrefix, err)
+		return fmt.Errorf("failed to fetch %s from etcd: %w", keyPrefix, err)
 	}
 
-	var prefixLen = len(keyPrefix)
+	prefixLen := len(keyPrefix)
 
 	for i := range gresp.Kvs {
 		key := gresp.Kvs[i].Key[prefixLen:]
-		binary.LittleEndian.PutUint16(sizeBuf[:2], uint16(len(key)))
-		binary.LittleEndian.PutUint32(sizeBuf[2:], uint32(len(gresp.Kvs[i].Value)))
+		if len(key) > math.MaxUint16 {
+			return fmt.Errorf("key %q is too long to backup", string(key))
+		}
+		if uint64(len(gresp.Kvs[i].Value)) > math.MaxUint32 {
+			return fmt.Errorf("value of key %q is too long to backup", string(key))
+		}
+		binary.LittleEndian.PutUint16(sizeBuf[:2], uint16(len(key)))                //nolint:gosec // 长度已在上方校验
+		binary.LittleEndian.PutUint32(sizeBuf[2:], uint32(len(gresp.Kvs[i].Value))) //nolint:gosec // 长度已在上方校验
 
 		// length of key
 		if _, err = w.Write(sizeBuf[:2]); err != nil {
@@ -130,7 +135,7 @@ func storeKvs(w io.Writer, keyPrefix string) error {
 			return err
 		}
 
-		// lenght of value
+		// length of value
 		if _, err = w.Write(sizeBuf[2:]); err != nil {
 			return err
 		}

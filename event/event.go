@@ -13,14 +13,12 @@ const (
 	WAIT = "wait"
 )
 
-var (
-	Events = make(map[string][]func(interface{}), 2)
-)
+var Events = make(map[string][]func(any), 2)
 
-func On(name string, fs ...func(interface{})) error {
+func On(name string, fs ...func(any)) error {
 	evs, ok := Events[name]
 	if !ok {
-		evs = make([]func(interface{}), 0, len(fs))
+		evs = make([]func(any), 0, len(fs))
 	}
 
 	for _, f := range fs {
@@ -29,7 +27,7 @@ func On(name string, fs ...func(interface{})) error {
 		}
 
 		fp := reflect.ValueOf(f).Pointer()
-		for i := 0; i < len(evs); i++ {
+		for i := range evs {
 			if reflect.ValueOf(evs[i]).Pointer() == fp {
 				return fmt.Errorf("func[%v] already exists in event[%s]", fp, name)
 			}
@@ -40,7 +38,7 @@ func On(name string, fs ...func(interface{})) error {
 	return nil
 }
 
-func Emit(name string, arg interface{}) {
+func Emit(name string, arg any) {
 	evs, ok := Events[name]
 	if !ok {
 		return
@@ -51,7 +49,7 @@ func Emit(name string, arg interface{}) {
 	}
 }
 
-func EmitAll(arg interface{}) {
+func EmitAll(arg any) {
 	for _, fs := range Events {
 		for _, f := range fs {
 			f(arg)
@@ -59,7 +57,7 @@ func EmitAll(arg interface{}) {
 	}
 }
 
-func Off(name string, f func(interface{})) error {
+func Off(name string, f func(any)) error {
 	evs, ok := Events[name]
 	if !ok || len(evs) == 0 {
 		return fmt.Errorf("envet[%s] doesn't have any funcs", name)

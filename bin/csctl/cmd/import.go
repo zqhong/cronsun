@@ -10,8 +10,9 @@ import (
 	"time"
 
 	cron2 "github.com/robfig/cron/v3"
-	"github.com/shunfei/cronsun"
 	"github.com/spf13/cobra"
+
+	"github.com/shunfei/cronsun"
 )
 
 type cron struct {
@@ -19,9 +20,7 @@ type cron struct {
 	cmd   string
 }
 
-var (
-	importNodes string
-)
+var importNodes string
 
 func init() {
 	ImportCmd.Flags().StringVar(&importNodes, "nodes", "", `the node ids that needs to run these imported job, 
@@ -33,14 +32,14 @@ var ImportCmd = &cobra.Command{
 	Short: `it will load the job from the crontab, but you must to confirm you can execute 'crontab -l'`,
 	Run: func(cmd *cobra.Command, args []string) {
 		var nodeInclude []string
-		if len(importNodes) > 0 {
+		if importNodes != "" {
 			nodeInclude = strings.Split(importNodes, spliter)
 		}
 
 		ea := NewExitAction()
 		crons, err := loadCrons()
 		if err != nil {
-			ea.Exit("load crontab failed,err:%s", err.Error())
+			ea.Exitf("load crontab failed,err:%s", err.Error())
 		}
 		total := len(crons)
 		var successCount int
@@ -50,6 +49,7 @@ var ImportCmd = &cobra.Command{
 				return
 			}
 		}
+		//nolint:gosec // 仅用于生成导入任务名称后缀，不用于安全场景
 		randGen := rand.New(rand.NewSource(time.Now().UnixNano()))
 
 		for _, cron := range crons {
@@ -66,22 +66,22 @@ var ImportCmd = &cobra.Command{
 			// 默认先暂停
 			job.Pause = true
 			if err := job.Check(); err != nil {
-				ea.Exit("job check error:%s", err.Error())
+				ea.Exitf("job check error:%s", err.Error())
 			}
 			b, err := json.Marshal(job)
 			if err != nil {
-				ea.Exit("json marshal error:%s", err.Error())
+				ea.Exitf("json marshal error:%s", err.Error())
 			}
 
 			_, err = cronsun.DefalutClient.Put(job.Key(), string(b))
 			if err != nil {
-				ea.Exit("etcd put error:%s", err.Error())
+				ea.Exitf("etcd put error:%s", err.Error())
 			}
 			successCount++
 			fmt.Printf("crontab-%s %s has import to the cronsun, the job id is:%s\n", cron.timer, cron.cmd, job.ID)
 		}
 
-		fmt.Printf("import fininsh,succes:%d\n", successCount)
+		fmt.Printf("import finish,succes:%d\n", successCount)
 	},
 }
 

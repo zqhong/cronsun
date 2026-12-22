@@ -25,7 +25,7 @@ func main() {
 	flag.Parse()
 
 	lcf := zap.NewDevelopmentConfig()
-	lcf.Level.SetLevel(zapcore.Level(*level))
+	lcf.Level.SetLevel(zapcore.Level(*level)) //nolint:gosec // 日志级别参数限定在 -1~2
 	lcf.Development = false
 	lcf.DisableStacktrace = true
 	logger, err := lcf.Build(zap.AddCallerSkip(1))

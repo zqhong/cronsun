@@ -3,6 +3,7 @@ package cronsun
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,9 +22,9 @@ type Noticer interface {
 }
 
 type Message struct {
-	Subject string
-	Body    string
-	To      []string
+	Subject string   `json:"Subject"`
+	Body    string   `json:"Body"`
+	To      []string `json:"To"`
 }
 
 type Mail struct {
@@ -50,7 +51,7 @@ func NewMail(timeout time.Duration) (m *Mail, err error) {
 	select {
 	case <-done:
 	case <-time.After(timeout):
-		err = fmt.Errorf("connect to smtp timeout")
+		err = errors.New("connect to smtp timeout")
 	}
 
 	if err != nil {
@@ -106,18 +107,18 @@ func (m *Mail) Send(msg *Message) {
 	m.msgChan <- msg
 }
 
-type HttpAPI struct{}
+type HTTPAPI struct{}
 
-func (h *HttpAPI) Serve() {}
+func (h *HTTPAPI) Serve() {}
 
-func (h *HttpAPI) Send(msg *Message) {
+func (h *HTTPAPI) Send(msg *Message) {
 	body, err := json.Marshal(msg)
 	if err != nil {
 		log.Warnf("http api send msg[%+v] err: %s", msg, err.Error())
 		return
 	}
 
-	req, err := http.NewRequest("POST", conf.Config.Mail.HttpAPI, bytes.NewBuffer(body))
+	req, err := http.NewRequest(http.MethodPost, conf.Config.Mail.HTTPAPI, bytes.NewBuffer(body))
 	if err != nil {
 		return
 	}
@@ -132,7 +133,7 @@ func (h *HttpAPI) Send(msg *Message) {
 		_ = resp.Body.Close()
 	}()
 
-	if resp.StatusCode == 200 {
+	if resp.StatusCode == http.StatusOK {
 		return
 	}
 
@@ -174,25 +175,25 @@ func monitorNodes(n Noticer) {
 
 	for wresp := range rch {
 		for _, ev := range wresp.Events {
-			switch ev.Type {
-			case client.EventTypeDelete:
-				id := GetIDFromKey(string(ev.Kv.Key))
-				log.Errorf("cronnode DELETE event detected, node UUID: %s", id)
+			if ev.Type != client.EventTypeDelete {
+				continue
+			}
+			id := GetIDFromKey(string(ev.Kv.Key))
+			log.Errorf("cronnode DELETE event detected, node UUID: %s", id)
 
-				node, err := GetNodesByID(id)
-				if err != nil {
-					log.Warnf("failed to fetch node[%s] from mongodb: %s", id, err.Error())
-					continue
-				}
+			node, err := GetNodesByID(id)
+			if err != nil {
+				log.Warnf("failed to fetch node[%s] from mongodb: %s", id, err.Error())
+				continue
+			}
 
-				if node.Alived {
-					n.Send(&Message{
-						Subject: fmt.Sprintf("[Cronsun Warning] Node[%s] break away cluster at %s",
-							node.Hostname, time.Now().Format(time.RFC3339)),
-						Body: fmt.Sprintf("Cronsun Node breaked away cluster, this might happened when node crash or network problems.\nUUID: %s\nHostname: %s\nIP: %s\n", id, node.Hostname, node.IP),
-						To:   conf.Config.Mail.To,
-					})
-				}
+			if node.Alived {
+				n.Send(&Message{
+					Subject: fmt.Sprintf("[Cronsun Warning] Node[%s] break away cluster at %s",
+						node.Hostname, time.Now().Format(time.RFC3339)),
+					Body: fmt.Sprintf("Cronsun Node breaked away cluster, this might happened when node crash or network problems.\nUUID: %s\nHostname: %s\nIP: %s\n", id, node.Hostname, node.IP),
+					To:   conf.Config.Mail.To,
+				})
 			}
 		}
 	}

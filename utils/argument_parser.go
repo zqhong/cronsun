@@ -34,105 +34,105 @@ func newCmdArgumentParser(s string) *cmdArgumentParser {
 	}
 }
 
-func (cap *cmdArgumentParser) parse() (arguments []string) {
+func (p *cmdArgumentParser) parse() (arguments []string) {
 	for {
-		cap.next()
+		p.next()
 
-		if cap.err != nil {
-			if cap.shouldEscape {
-				cap.currArgument = append(cap.currArgument, '\\')
+		if p.err != nil {
+			if p.shouldEscape {
+				p.currArgument = append(p.currArgument, '\\')
 			}
 
-			if len(cap.currArgument) > 0 {
-				arguments = append(arguments, string(cap.currArgument))
+			if len(p.currArgument) > 0 {
+				arguments = append(arguments, string(p.currArgument))
 			}
 
 			return
 		}
 
-		switch cap.state {
+		switch p.state {
 		case stateArgumentOutside:
-			cap.detectStartToken()
+			p.detectStartToken()
 		case stateArgumentStart:
-			if !cap.detectEnd() {
-				cap.detectContent()
+			if !p.detectEnd() {
+				p.detectContent()
 			}
 		case stateArgumentEnd:
-			cap.state = stateArgumentOutside
-			arguments = append(arguments, string(cap.currArgument))
-			cap.currArgument = cap.currArgument[:0]
+			p.state = stateArgumentOutside
+			arguments = append(arguments, string(p.currArgument))
+			p.currArgument = p.currArgument[:0]
 		}
 	}
 }
 
-func (cap *cmdArgumentParser) previous() {
-	if cap.i >= 0 {
-		cap.i--
+func (p *cmdArgumentParser) previous() {
+	if p.i >= 0 {
+		p.i--
 	}
 }
 
-func (cap *cmdArgumentParser) next() {
-	if cap.length-cap.i == 1 {
-		cap.err = errEndOfLine
+func (p *cmdArgumentParser) next() {
+	if p.length-p.i == 1 {
+		p.err = errEndOfLine
 		return
 	}
-	cap.i++
+	p.i++
 }
 
-func (cap *cmdArgumentParser) detectStartToken() {
-	c := cap.s[cap.i]
+func (p *cmdArgumentParser) detectStartToken() {
+	c := p.s[p.i]
 	if c == ' ' {
 		return
 	}
 
 	switch c {
 	case '\\':
-		cap.startToken = 0
-		cap.shouldEscape = true
+		p.startToken = 0
+		p.shouldEscape = true
 	case '"', '\'':
-		cap.startToken = c
+		p.startToken = c
 	default:
-		cap.startToken = 0
-		cap.previous()
+		p.startToken = 0
+		p.previous()
 	}
-	cap.state = stateArgumentStart
+	p.state = stateArgumentStart
 }
 
-func (cap *cmdArgumentParser) detectContent() {
-	c := cap.s[cap.i]
+func (p *cmdArgumentParser) detectContent() {
+	c := p.s[p.i]
 
-	if cap.shouldEscape {
+	if p.shouldEscape {
 		switch c {
-		case ' ', '\\', cap.startToken:
-			cap.currArgument = append(cap.currArgument, c)
+		case ' ', '\\', p.startToken:
+			p.currArgument = append(p.currArgument, c)
 		default:
-			cap.currArgument = append(cap.currArgument, '\\', c)
+			p.currArgument = append(p.currArgument, '\\', c)
 		}
-		cap.shouldEscape = false
+		p.shouldEscape = false
 		return
 	}
 
 	if c == '\\' {
-		cap.shouldEscape = true
+		p.shouldEscape = true
 	} else {
-		cap.currArgument = append(cap.currArgument, c)
+		p.currArgument = append(p.currArgument, c)
 	}
 }
 
-func (cap *cmdArgumentParser) detectEnd() (detected bool) {
-	c := cap.s[cap.i]
+func (p *cmdArgumentParser) detectEnd() (detected bool) {
+	c := p.s[p.i]
 
-	if cap.startToken == 0 {
-		if c == ' ' && !cap.shouldEscape {
-			cap.state = stateArgumentEnd
-			cap.previous()
+	if p.startToken == 0 {
+		if c == ' ' && !p.shouldEscape {
+			p.state = stateArgumentEnd
+			p.previous()
 			return true
 		}
 		return false
 	}
 
-	if c == cap.startToken && !cap.shouldEscape {
-		cap.state = stateArgumentEnd
+	if c == p.startToken && !p.shouldEscape {
+		p.state = stateArgumentEnd
 		return true
 	}
 

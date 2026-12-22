@@ -6,11 +6,12 @@ import (
 	"errors"
 	"net/http"
 
+	client "go.etcd.io/etcd/client/v3"
+
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
 	"github.com/shunfei/cronsun/utils"
-	client "go.etcd.io/etcd/client/v3"
 )
 
 func init() {
@@ -19,8 +20,10 @@ func init() {
 	gob.Register(cronsun.Reporter)
 }
 
-var Manager SessionManager
-var cookieCharacters = []byte("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+var (
+	Manager          SessionManager
+	cookieCharacters = []byte("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+)
 
 type SessionManager interface {
 	Get(w http.ResponseWriter, r *http.Request) (*Session, error)
@@ -32,7 +35,7 @@ type SessionManager interface {
 type storeData struct {
 	leaseID client.LeaseID
 	Email   string
-	Data    map[interface{}]interface{}
+	Data    map[any]any
 }
 
 type Session struct {
@@ -44,6 +47,7 @@ type Session struct {
 func (s *Session) ID() string {
 	return s.key
 }
+
 func (s *Session) Store() error {
 	err := s.m.Store(s)
 	if err != nil {
@@ -57,36 +61,35 @@ type EtcdStore struct {
 	conf   conf.SessionConfig
 }
 
-func NewEtcdStore(cli *cronsun.Client, conf conf.SessionConfig) *EtcdStore {
+func NewEtcdStore(cli *cronsun.Client, cfg conf.SessionConfig) *EtcdStore {
 	return &EtcdStore{
 		client: cli,
-		conf:   conf,
+		conf:   cfg,
 	}
 }
 
 func (s *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Session, err error) {
 	c, err := r.Cookie(s.conf.CookieName)
-	if err != nil && err != http.ErrNoCookie {
+	if err != nil && !errors.Is(err, http.ErrNoCookie) {
 		log.Infof("get cookie err: %s", err.Error())
 	} else {
 		err = nil
 	}
 
 	sess = &Session{
-		m: s,
-		storeData: storeData{
-			Data: make(map[interface{}]interface{}, 2),
-		},
+		m:    s,
+		Data: make(map[any]any, 2),
 	}
 
 	if c == nil {
 		sess.key = utils.RandString(32, cookieCharacters...)
-		c = &http.Cookie{
+		c = &http.Cookie{ //nolint:gosec // 兼容 HTTP 部署，仅在 TLS 直连时启用 Secure
 			Name:     s.conf.CookieName,
 			Value:    sess.key,
 			Path:     "/",
 			HttpOnly: true,
-			Secure:   false,
+			Secure:   r.TLS != nil,
+			SameSite: http.SameSiteLaxMode,
 			MaxAge:   s.conf.Expiration,
 		}
 		http.SetCookie(w, c)
@@ -105,14 +108,14 @@ func (s *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Session, 
 		return sess, nil
 	}
 
-	var buffer = bytes.NewBuffer(resp.Kvs[0].Value)
-	dec := gob.NewDecoder(buffer)
+	buffer := bytes.NewBuffer(resp.Kvs[0].Value)
+	dec := gob.NewDecoder(buffer) //nolint:gosec // 会话数据来自内部 etcd，非外部不可信输入
 	err = dec.Decode(&sess.storeData)
 	return
 }
 
 func (s *EtcdStore) Store(sess *Session) (err error) {
-	var buffer = bytes.NewBuffer(nil)
+	buffer := bytes.NewBuffer(nil)
 	enc := gob.NewEncoder(buffer)
 	err = enc.Encode(sess.storeData)
 	if err != nil {

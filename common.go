@@ -21,23 +21,23 @@ func Init(baseConfFile string, watchConfiFile bool) (err error) {
 
 	// init id creator
 	if err = initID(); err != nil {
-		return fmt.Errorf("Init UUID Generator failed: %s", err)
+		return fmt.Errorf("Init UUID Generator failed: %w", err)
 	}
 
 	// init config
 	if err = conf.Init(baseConfFile, watchConfiFile); err != nil {
-		return fmt.Errorf("Init Config failed: %s", err)
+		return fmt.Errorf("Init Config failed: %w", err)
 	}
 
 	// init etcd client
 	if DefalutClient, err = NewClient(conf.Config); err != nil {
-		return fmt.Errorf("connect to ETCD %s failed: %s",
+		return fmt.Errorf("connect to ETCD %s failed: %w",
 			conf.Config.Etcd.Endpoints, err)
 	}
 
 	// init mongoDB
 	if mgoDB, err = db.NewMdb(conf.Config.Mgo); err != nil {
-		return fmt.Errorf("connect to MongoDB %s failed: %s",
+		return fmt.Errorf("connect to MongoDB %s failed: %w",
 			conf.Config.Mgo.Hosts, err)
 	}
 

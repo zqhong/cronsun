@@ -40,14 +40,14 @@ Available Commands:
 		}
 		nc, err := cronsun.ToNodeCmd(nodeCmd)
 		if err != nil {
-			ea.Exit(err.Error() + ": " + nodeCmd)
+			ea.Exitf(err.Error() + ": " + nodeCmd)
 		}
 
 		var include, exclude []string
-		if len(nodeInclude) > 0 {
+		if nodeInclude != "" {
 			include = strings.Split(nodeInclude, spliter)
 		}
-		if len(nodeExclude) > 0 {
+		if nodeExclude != "" {
 			exclude = strings.Split(nodeExclude, spliter)
 		}
 

@@ -1,11 +1,13 @@
 package node
 
 import (
-	"github.com/robfig/cron/v3"
-	"github.com/shunfei/cronsun"
-	"github.com/stretchr/testify/assert"
 	"testing"
 	"time"
+
+	"github.com/robfig/cron/v3"
+	"github.com/stretchr/testify/assert"
+
+	"github.com/shunfei/cronsun"
 )
 
 func TestNode_addCmd(t *testing.T) {
@@ -40,6 +42,7 @@ func TestNode_addCmd(t *testing.T) {
 		t.Errorf("Expected cmd to be added to cmds map, but it wasn't")
 	}
 }
+
 func TestNode_delCmd(t *testing.T) {
 	n := &Node{
 		Cron:             cron.New(cron.WithSeconds()),
@@ -71,6 +74,7 @@ func TestNode_delCmd(t *testing.T) {
 	_, exists = n.cronEntryIDIndex[cmd.GetID()]
 	assert.False(t, exists, "cron entry ID 应该被删除")
 }
+
 func TestNode_modCmd(t *testing.T) {
 	// 创建一个虚拟的 Node 对象
 	n := &Node{

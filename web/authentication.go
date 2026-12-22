@@ -1,20 +1,21 @@
 package web
 
 import (
-	"crypto/md5"
+	"crypto/md5" //nolint:gosec // 兼容历史账号的 MD5 密码哈希，更换算法会导致已有账号无法登录
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-
 	"strings"
+
+	"gopkg.in/mgo.v2"
+	"gopkg.in/mgo.v2/bson"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
 	"github.com/shunfei/cronsun/utils"
-	"gopkg.in/mgo.v2"
-	"gopkg.in/mgo.v2/bson"
 )
 
 func checkAuthBasicData() error {
@@ -52,8 +53,8 @@ func checkAuthBasicData() error {
 }
 
 func encryptPassword(pwd, salt string) string {
-	m := md5.Sum([]byte(pwd + salt))
-	m = md5.Sum(m[:])
+	m := md5.Sum([]byte(pwd + salt)) //nolint:gosec // 兼容历史账号的 MD5 密码哈希
+	m = md5.Sum(m[:])                //nolint:gosec // 兼容历史账号的 MD5 密码哈希
 	return hex.EncodeToString(m[:])
 }
 
@@ -64,7 +65,7 @@ func genSalt() string {
 type Authentication struct{}
 
 func (a *Authentication) GetAuthSession(ctx *Context) {
-	var authInfo = &struct {
+	authInfo := &struct {
 		Role        cronsun.Role `json:"role,omitempty"`
 		Email       string       `json:"email,omitempty"`
 		EnabledAuth bool         `json:"enabledAuth"`
@@ -78,24 +79,29 @@ func (a *Authentication) GetAuthSession(ctx *Context) {
 	authInfo.EnabledAuth = true
 
 	if ctx.Session.Email != "" {
+		role, ok := ctx.Session.Data["role"].(cronsun.Role)
+		if !ok {
+			outJSONWithCode(ctx.W, http.StatusUnauthorized, "role unknow.")
+			return
+		}
 		authInfo.Email = ctx.Session.Email
-		authInfo.Role = ctx.Session.Data["role"].(cronsun.Role)
+		authInfo.Role = role
 		outJSONWithCode(ctx.W, http.StatusOK, authInfo)
 		return
 	}
 
-	if len(getStringVal("check", ctx.R)) > 0 {
+	if getStringVal("check", ctx.R) != "" {
 		outJSONWithCode(ctx.W, http.StatusUnauthorized, nil)
 		return
 	}
 
-	email := getStringVal("email", ctx.R)
+	email := getStringVal(emailField, ctx.R)
 	password := getStringVal("password", ctx.R)
 	remember := getStringVal("remember", ctx.R) == "on"
 
 	u, err := cronsun.GetAccountByEmail(email)
 	if err != nil {
-		if err == mgo.ErrNotFound {
+		if errors.Is(err, mgo.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusNotFound, "User ["+email+"] not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -128,7 +134,7 @@ func (a *Authentication) GetAuthSession(ctx *Context) {
 	authInfo.Role = u.Role
 	authInfo.Email = u.Email
 
-	if err = cronsun.UpdateAccount(bson.M{"email": email}, bson.M{"session": ctx.Session.ID()}); err != nil {
+	if err = cronsun.UpdateAccount(bson.M{emailField: email}, bson.M{"session": ctx.Session.ID()}); err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -144,7 +150,7 @@ func (a *Authentication) DeleteAuthSession(ctx *Context) {
 }
 
 func (a *Authentication) SetPassword(ctx *Context) {
-	var sp = &struct {
+	sp := &struct {
 		Password    string `json:"password"`
 		NewPassword string `json:"newPassword"`
 	}{}
@@ -168,10 +174,10 @@ func (a *Authentication) SetPassword(ctx *Context) {
 		return
 	}
 
-	var email = ctx.Session.Email
+	email := ctx.Session.Email
 	u, err := cronsun.GetAccountByEmail(email)
 	if err != nil {
-		if err == mgo.ErrNotFound {
+		if errors.Is(err, mgo.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusNotFound, "User ["+email+"] not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -190,8 +196,8 @@ func (a *Authentication) SetPassword(ctx *Context) {
 		"password": encryptPassword(sp.NewPassword, salt),
 	}
 
-	if err = cronsun.UpdateAccount(bson.M{"email": email}, update); err != nil {
-		if err == mgo.ErrNotFound {
+	if err = cronsun.UpdateAccount(bson.M{emailField: email}, update); err != nil {
+		if errors.Is(err, mgo.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusBadRequest, "User ["+email+"] not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())

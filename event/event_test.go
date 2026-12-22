@@ -8,10 +8,10 @@ import (
 
 func TestEvent(t *testing.T) {
 	i := []int{}
-	f := func(s interface{}) {
+	f := func(s any) {
 		i = append(i, 1)
 	}
-	f2 := func(s interface{}) {
+	f2 := func(s any) {
 		i = append(i, 2)
 		i = append(i, 3)
 	}

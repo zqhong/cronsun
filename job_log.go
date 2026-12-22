@@ -11,15 +11,17 @@ import (
 )
 
 const (
-	Coll_JobLog       = "job_log"
-	Coll_JobLatestLog = "job_latest_log"
-	Coll_Stat         = "stat"
+	CollJobLog       = "job_log"
+	CollJobLatestLog = "job_latest_log"
+	CollStat         = "stat"
+
+	statNameField = "name"
 )
 
 // 任务执行记录
 type JobLog struct {
-	Id        bson.ObjectId `bson:"_id,omitempty" json:"id"`
-	JobId     string        `bson:"jobId" json:"jobId"`               // 任务 Id，索引
+	ID        bson.ObjectId `bson:"_id,omitempty" json:"id"`
+	JobID     string        `bson:"jobId" json:"jobId"`               // 任务 Id，索引
 	JobGroup  string        `bson:"jobGroup" json:"jobGroup"`         // 任务分组，配合 Id 跳转用
 	User      string        `bson:"user" json:"user"`                 // 执行此次任务的用户
 	Name      string        `bson:"name" json:"name"`                 // 任务名称
@@ -36,18 +38,18 @@ type JobLog struct {
 
 type JobLatestLog struct {
 	JobLog   `bson:",inline"`
-	RefLogId string `bson:"refLogId,omitempty" json:"refLogId"`
+	RefLogID string `bson:"refLogId,omitempty" json:"refLogId"`
 }
 
-func GetJobLogById(id bson.ObjectId) (l *JobLog, err error) {
-	err = mgoDB.FindId(Coll_JobLog, id, &l)
+func GetJobLogByID(id bson.ObjectId) (l *JobLog, err error) {
+	err = mgoDB.FindID(CollJobLog, id, &l)
 	return
 }
 
 var selectForJobLogList = bson.M{"command": 0, "output": 0}
 
 func GetJobLogList(query bson.M, page, size int, sort string) (list []*JobLog, total int, err error) {
-	err = mgoDB.WithC(Coll_JobLog, func(c *mgo.Collection) error {
+	err = mgoDB.WithC(CollJobLog, func(c *mgo.Collection) error {
 		total, err = c.Find(query).Count()
 		if err != nil {
 			return err
@@ -58,7 +60,7 @@ func GetJobLogList(query bson.M, page, size int, sort string) (list []*JobLog, t
 }
 
 func GetJobLatestLogList(query bson.M, page, size int, sort string) (list []*JobLatestLog, total int, err error) {
-	err = mgoDB.WithC(Coll_JobLatestLog, func(c *mgo.Collection) error {
+	err = mgoDB.WithC(CollJobLatestLog, func(c *mgo.Collection) error {
 		total, err = c.Find(query).Count()
 		if err != nil {
 			return err
@@ -68,11 +70,11 @@ func GetJobLatestLogList(query bson.M, page, size int, sort string) (list []*Job
 	return
 }
 
-func GetJobLatestLogListByJobIds(jobIds []string) (m map[string]*JobLatestLog, err error) {
+func GetJobLatestLogListByJobIDs(jobIDs []string) (m map[string]*JobLatestLog, err error) {
 	var list []*JobLatestLog
 
-	err = mgoDB.WithC(Coll_JobLatestLog, func(c *mgo.Collection) error {
-		return c.Find(bson.M{"jobId": bson.M{"$in": jobIds}}).Select(selectForJobLogList).Sort("beginTime").All(&list)
+	err = mgoDB.WithC(CollJobLatestLog, func(c *mgo.Collection) error {
+		return c.Find(bson.M{"jobId": bson.M{"$in": jobIDs}}).Select(selectForJobLogList).Sort("beginTime").All(&list)
 	})
 	if err != nil {
 		return
@@ -80,7 +82,7 @@ func GetJobLatestLogListByJobIds(jobIds []string) (m map[string]*JobLatestLog, e
 
 	m = make(map[string]*JobLatestLog, len(list))
 	for i := range list {
-		m[list[i].JobId] = list[i]
+		m[list[i].JobID] = list[i]
 	}
 	return
 }
@@ -90,8 +92,8 @@ func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
 	j.Avg(t, et)
 
 	jl := JobLog{
-		Id:    bson.NewObjectId(),
-		JobId: j.ID,
+		ID:    bson.NewObjectId(),
+		JobID: j.ID,
 
 		JobGroup: j.Group,
 		Name:     j.Name,
@@ -119,31 +121,31 @@ func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
 		jl.Cleanup = jl.EndTime.Add(time.Duration(expiration) * time.Hour * 24)
 	}
 
-	if err := mgoDB.Insert(Coll_JobLog, jl); err != nil {
+	if err := mgoDB.Insert(CollJobLog, jl); err != nil {
 		log.Errorf(err.Error())
 	}
 
 	latestLog := &JobLatestLog{
-		RefLogId: jl.Id.Hex(),
+		RefLogID: jl.ID.Hex(),
 		JobLog:   jl,
 	}
-	latestLog.Id = ""
-	if err := mgoDB.Upsert(Coll_JobLatestLog, bson.M{"node": jl.Node, "hostname": jl.Hostname, "ip": jl.IP, "jobId": jl.JobId, "jobGroup": jl.JobGroup}, latestLog); err != nil {
+	latestLog.ID = ""
+	if err := mgoDB.Upsert(CollJobLatestLog, bson.M{"node": jl.Node, "hostname": jl.Hostname, "ip": jl.IP, "jobId": jl.JobID, "jobGroup": jl.JobGroup}, latestLog); err != nil {
 		log.Errorf(err.Error())
 	}
 
-	var inc = bson.M{"total": 1}
+	inc := bson.M{"total": 1}
 	if jl.Success {
 		inc["successed"] = 1
 	} else {
 		inc["failed"] = 1
 	}
 
-	err := mgoDB.Upsert(Coll_Stat, bson.M{"name": "job-day", "date": time.Now().Format("2006-01-02")}, bson.M{"$inc": inc})
+	err := mgoDB.Upsert(CollStat, bson.M{statNameField: "job-day", "date": time.Now().Format("2006-01-02")}, bson.M{"$inc": inc})
 	if err != nil {
 		log.Errorf("increase stat.job %s", err.Error())
 	}
-	err = mgoDB.Upsert(Coll_Stat, bson.M{"name": "job"}, bson.M{"$inc": inc})
+	err = mgoDB.Upsert(CollStat, bson.M{statNameField: "job"}, bson.M{"$inc": inc})
 	if err != nil {
 		log.Errorf("increase stat.job %s", err.Error())
 	}
@@ -157,13 +159,13 @@ type StatExecuted struct {
 }
 
 func JobLogStat() (s *StatExecuted, err error) {
-	err = mgoDB.FindOne(Coll_Stat, bson.M{"name": "job"}, &s)
+	err = mgoDB.FindOne(CollStat, bson.M{statNameField: "job"}, &s)
 	return
 }
 
 func JobLogDailyStat(begin, end time.Time) (ls []*StatExecuted, err error) {
 	const oneDay = time.Hour * 24
-	err = mgoDB.WithC(Coll_Stat, func(c *mgo.Collection) error {
+	err = mgoDB.WithC(CollStat, func(c *mgo.Collection) error {
 		dateList := make([]string, 0, 8)
 
 		cur := begin
@@ -174,7 +176,7 @@ func JobLogDailyStat(begin, end time.Time) (ls []*StatExecuted, err error) {
 				break
 			}
 		}
-		return c.Find(bson.M{"name": "job-day", "date": bson.M{"$in": dateList}}).Sort("date").All(&ls)
+		return c.Find(bson.M{statNameField: "job-day", "date": bson.M{"$in": dateList}}).Sort("date").All(&ls)
 	})
 
 	return

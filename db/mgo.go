@@ -29,22 +29,25 @@ func NewMdb(c *Config) (*Mdb, error) {
 	m := &Mdb{
 		Config: c,
 	}
-	return m, m.connect()
+	if err := m.connect(); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func (m *Mdb) connect() error {
 	// connectionString: [mongodb://][user:pass@]host1[:port1][,host2[:port2],...][/database][?options]
 	// via: https://docs.mongodb.com/manual/reference/connection-string/
 	connectionString := strings.Join(m.Hosts, ",")
-	if len(m.UserName) > 0 && len(m.Password) > 0 {
+	if m.UserName != "" && m.Password != "" {
 		connectionString = m.UserName + ":" + url.QueryEscape(m.Password) + "@" + connectionString
 	}
 
-	if len(m.Database) > 0 {
+	if m.Database != "" {
 		connectionString += "/" + m.Database
 	}
 
-	if len(m.AuthSource) > 0 {
+	if m.AuthSource != "" {
 		connectionString += "?authSource=" + m.AuthSource
 	}
 
@@ -64,32 +67,32 @@ func (m *Mdb) WithC(collection string, job func(*mgo.Collection) error) error {
 	return err
 }
 
-func (m *Mdb) Upsert(collection string, selector interface{}, change interface{}) error {
+func (m *Mdb) Upsert(collection string, selector, change any) error {
 	return m.WithC(collection, func(c *mgo.Collection) error {
 		_, err := c.Upsert(selector, change)
 		return err
 	})
 }
 
-func (m *Mdb) Insert(collection string, data ...interface{}) error {
+func (m *Mdb) Insert(collection string, data ...any) error {
 	return m.WithC(collection, func(c *mgo.Collection) error {
 		return c.Insert(data...)
 	})
 }
 
-func (m *Mdb) FindId(collection string, id interface{}, result interface{}) error {
+func (m *Mdb) FindID(collection string, id, result any) error {
 	return m.WithC(collection, func(c *mgo.Collection) error {
 		return c.Find(bson.M{"_id": id}).One(result)
 	})
 }
 
-func (m *Mdb) FindOne(collection string, query interface{}, result interface{}) error {
+func (m *Mdb) FindOne(collection string, query, result any) error {
 	return m.WithC(collection, func(c *mgo.Collection) error {
 		return c.Find(query).One(result)
 	})
 }
 
-func (m *Mdb) RemoveId(collection string, id interface{}) error {
+func (m *Mdb) RemoveID(collection string, id any) error {
 	return m.WithC(collection, func(c *mgo.Collection) error {
 		return c.RemoveId(id)
 	})

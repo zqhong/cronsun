@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/user"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/robfig/cron/v3"
+
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
 	"github.com/shunfei/cronsun/utils"
@@ -195,7 +197,7 @@ func (j *Job) Init(nodeID, hostname, ip string) {
 	j.Count, j.runOn, j.hostname, j.ip = &c, nodeID, hostname, ip
 }
 
-func (c *Cmd) lockTtl() int64 {
+func (c *Cmd) lockTTL() int64 {
 	now := time.Now()
 	prev := c.Schedule.Next(now)
 	ttl := int64(c.JobRule.Schedule.Next(prev).Sub(prev) / time.Second)
@@ -205,8 +207,8 @@ func (c *Cmd) lockTtl() int64 {
 
 	if c.Kind == KindInterval {
 		ttl -= 2
-		if ttl > conf.Config.LockTtl {
-			ttl = conf.Config.LockTtl
+		if ttl > conf.Config.LockTTL {
+			ttl = conf.Config.LockTTL
 		}
 		if ttl < 1 {
 			ttl = 1
@@ -216,7 +218,7 @@ func (c *Cmd) lockTtl() int64 {
 
 	cost := c.AvgTime / 1e3
 	if c.AvgTime/1e3-cost*1e3 > 0 {
-		cost += 1
+		cost++
 	}
 	// 如果执行间隔时间不大于执行时间，把过期时间设置为执行时间的下限-1
 	// 以便下次执行的时候，能获取到 lock
@@ -224,8 +226,8 @@ func (c *Cmd) lockTtl() int64 {
 		ttl -= cost
 	}
 
-	if ttl > conf.Config.LockTtl {
-		ttl = conf.Config.LockTtl
+	if ttl > conf.Config.LockTTL {
+		ttl = conf.Config.LockTTL
 	}
 
 	// 支持的最小时间间隔 2s
@@ -239,7 +241,7 @@ func (c *Cmd) lockTtl() int64 {
 func (c *Cmd) newLock() *locker {
 	return &locker{
 		kind: c.Kind,
-		ttl:  c.lockTtl(),
+		ttl:  c.lockTTL(),
 		done: make(chan struct{}),
 	}
 }
@@ -298,7 +300,7 @@ func (rule *JobRule) Valid() error {
 		return nil
 	}
 
-	if len(rule.Timer) == 0 {
+	if rule.Timer == "" {
 		return ErrNilRule
 	}
 
@@ -460,9 +462,9 @@ func (j *Job) Run() bool {
 	if j.Timeout > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(j.Timeout)*time.Second)
 		defer cancel()
-		cmd = exec.CommandContext(ctx, j.cmd[0], j.cmd[1:]...)
+		cmd = exec.CommandContext(ctx, j.cmd[0], j.cmd[1:]...) //nolint:gosec // 执行定时任务命令是该服务的核心功能
 	} else {
-		cmd = exec.Command(j.cmd[0], j.cmd[1:]...)
+		cmd = exec.Command(j.cmd[0], j.cmd[1:]...) //nolint:gosec // 执行定时任务命令是该服务的核心功能
 	}
 
 	cmd.SysProcAttr = sysProcAttr
@@ -479,9 +481,7 @@ func (j *Job) Run() bool {
 		JobID:  j.ID,
 		Group:  j.Group,
 		NodeID: j.runOn,
-		ProcessVal: ProcessVal{
-			Time: t,
-		},
+		Time:   t,
 	}
 	proc.Start()
 	defer proc.Stop()
@@ -509,12 +509,12 @@ func (j *Job) RunWithRecovery() {
 
 // 从 etcd 的 key 中取 id
 func GetIDFromKey(key string) string {
-	index := strings.LastIndex(key, "/")
-	if index < 0 {
+	_, after, ok := strings.CutLast(key, "/")
+	if !ok {
 		return ""
 	}
 
-	return key[index+1:]
+	return after
 }
 
 func JobKey(group, id string) string {
@@ -531,17 +531,17 @@ func (j *Job) Check() error {
 
 	// 检查Job ID是否合法
 	if !IsValidAsKeyPath(j.ID) {
-		return ErrIllegalJobId
+		return ErrIllegalJobID
 	}
 
 	j.Name = strings.TrimSpace(j.Name)
-	if len(j.Name) == 0 {
+	if j.Name == "" {
 		return ErrEmptyJobName
 	}
 
 	j.Group = strings.TrimSpace(j.Group)
 	// 如果Job组名为空，则设置为默认组名
-	if len(j.Group) == 0 {
+	if j.Group == "" {
 		j.Group = DefaultJobGroup
 	}
 
@@ -564,7 +564,7 @@ func (j *Job) Check() error {
 		}
 	}
 
-	if len(strings.TrimSpace(j.Command)) == 0 {
+	if strings.TrimSpace(j.Command) == "" {
 		return ErrEmptyJobCommand
 	}
 
@@ -655,7 +655,7 @@ LoopTimerCmd:
 	return
 }
 
-func (j Job) IsRunOn(nid string, gs map[string]*Group) bool {
+func (j *Job) IsRunOn(nid string, gs map[string]*Group) bool {
 LoopTimer:
 	for _, r := range j.Rules {
 		for _, id := range r.ExcludeNodeIDs {
@@ -703,12 +703,7 @@ func (j *Job) validUser() bool {
 		return true
 	}
 
-	for _, u := range conf.Config.Security.Users {
-		if j.User == u {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(conf.Config.Security.Users, j.User)
 }
 
 func (j *Job) validCmd() bool {
@@ -750,7 +745,7 @@ func (j *Job) CreateCmdAttr() (*syscall.SysProcAttr, error) {
 		Setpgid: true,
 	}
 
-	if len(j.User) == 0 {
+	if j.User == "" {
 		return sysProcAttr, nil
 	}
 
@@ -767,8 +762,8 @@ func (j *Job) CreateCmdAttr() (*syscall.SysProcAttr, error) {
 	if uid != _Uid {
 		gid, _ := strconv.Atoi(u.Gid)
 		sysProcAttr.Credential = &syscall.Credential{
-			Uid: uint32(uid),
-			Gid: uint32(gid),
+			Uid: uint32(uid), //nolint:gosec // uid 来自系统账户数据库，取值范围符合 uint32
+			Gid: uint32(gid), //nolint:gosec // gid 来自系统账户数据库，取值范围符合 uint32
 		}
 	}
 

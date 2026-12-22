@@ -8,11 +8,11 @@ var (
 
 	ErrEmptyJobName        = errors.New("name of job is empty")
 	ErrEmptyJobCommand     = errors.New("command of job is empty")
-	ErrIllegalJobId        = errors.New("invalid id that includes illegal characters such as '/' '\\'")
+	ErrIllegalJobID        = errors.New("invalid id that includes illegal characters such as '/' '\\'")
 	ErrIllegalJobGroupName = errors.New("invalid job group name that includes illegal characters such as '/' '\\'")
 
 	ErrEmptyNodeGroupName = errors.New("name of node group is empty")
-	ErrIllegalNodeGroupId = errors.New("invalid node group id that includes illegal characters such as '/'")
+	ErrIllegalNodeGroupID = errors.New("invalid node group id that includes illegal characters such as '/'")
 
 	ErrSecurityInvalidCmd  = errors.New("security error: the suffix of script file is not on the whitelist")
 	ErrSecurityInvalidUser = errors.New("security error: the user is not on the whitelist")

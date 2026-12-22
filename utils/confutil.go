@@ -39,7 +39,7 @@ func SetPathTag(tag string) {
 }
 
 // 加载json（可配置扩展字段）配置文件
-func LoadExtendConf(filePath string, v interface{}) error {
+func LoadExtendConf(filePath string, v any) error {
 	data, err := extendFile(filePath)
 	if err != nil {
 		return err
@@ -62,7 +62,7 @@ func extendFile(filePath string) (data []byte, err error) {
 		return
 	}
 
-	if len(root) != 0 {
+	if root != "" {
 		b = bytes.ReplaceAll(b, []byte(rootTag), []byte(root))
 	}
 
@@ -71,8 +71,8 @@ func extendFile(filePath string) (data []byte, err error) {
 }
 
 func extendFileContent(dir string, content []byte) (data []byte, err error) {
-	//检查是不是规范的json
-	test := new(interface{})
+	// 检查是不是规范的json
+	test := new(any)
 	err = json.Unmarshal(content, &test)
 	if err != nil {
 		return

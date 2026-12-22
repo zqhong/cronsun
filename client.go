@@ -2,6 +2,7 @@ package cronsun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -11,9 +12,7 @@ import (
 	"github.com/shunfei/cronsun/conf"
 )
 
-var (
-	DefalutClient *Client
-)
+var DefalutClient *Client
 
 type Client struct {
 	*client.Client
@@ -125,15 +124,15 @@ func IsValidAsKeyPath(s string) bool {
 
 // etcdTimeoutContext return better error info
 type etcdTimeoutContext struct {
-	context.Context
+	context.Context //nolint:containedctx // 包装 context 以扩展 Err() 的错误信息
 
 	etcdEndpoints []string
 }
 
 func (c *etcdTimeoutContext) Err() error {
 	err := c.Context.Err()
-	if err == context.DeadlineExceeded {
-		err = fmt.Errorf("%s: etcd(%v) maybe lost",
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = fmt.Errorf("%w: etcd(%v) maybe lost",
 			err, c.etcdEndpoints)
 	}
 	return err

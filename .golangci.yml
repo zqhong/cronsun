@@ -4,13 +4,127 @@ run:
   timeout: 5m
   tests: true
 
-linters:
-  default: standard
-
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0
 
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - copyloopvar
+    - durationcheck
+    - errorlint
+    - gocritic
+    - misspell
+    - nilerr
+    - nolintlint
+    - prealloc
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - wastedassign
+    - whitespace
+    # Bug, security and modernization checks.
+    # 注：未启用 tagliatelle，项目 JSON 字段混用 camelCase 与历史 snake_case（如 avg_time）。
+    - asasalint
+    - bidichk
+    - canonicalheader
+    - containedctx
+    - contextcheck
+    - dupword
+    - errchkjson
+    - exhaustive
+    - forcetypeassert
+    - goconst
+    - goprintffuncname
+    - gosec
+    - intrange
+    - loggercheck
+    - makezero
+    - modernize
+    - musttag
+    - perfsprint
+    - predeclared
+    - recvcheck
+    - reassign
+    - thelper
+  settings:
+    errcheck:
+      # Cleanup calls whose error cannot be acted upon; the common Go idiom.
+      exclude-functions:
+        - (io.Closer).Close
+        - (io.ReadCloser).Close
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - style
+    gosec:
+      excludes:
+        # Duplicates errcheck.
+        - G104
+    exhaustive:
+      # Switches with a default case are considered exhaustive.
+      default-signifies-exhaustive: true
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: defer
+        - name: early-return
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: if-return
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: range-val-address
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: struct-tag
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: unnecessary-stmt
+        - name: use-any
+        - name: var-declaration
+        - name: var-naming
+  exclusions:
+    generated: strict
+    presets:
+      - comments
+      - common-false-positives
+      - std-error-handling
+    rules:
+      # Test helpers favor readability over unused-parameter and literal-style
+      # strictness; production code keeps these linters enabled.
+      - path: _test\.go
+        linters:
+          - bodyclose
+          - errchkjson
+          - goconst
+          - gocritic
+          - gosec
+          - unparam
+          - usestdlibvars
+
 formatters:
   enable:
     - gofmt
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/shunfei/cronsun

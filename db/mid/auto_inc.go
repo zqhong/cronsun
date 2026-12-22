@@ -7,21 +7,19 @@ import (
 	"gopkg.in/mgo.v2/bson"
 )
 
-var (
-	field = &Field{
-		Id:         "seq",
-		Collection: "_id",
-	}
-)
+var field = &Field{
+	ID:         "seq",
+	Collection: "_id",
+}
 
 type Field struct {
-	Id         string
+	ID         string
 	Collection string
 }
 
 // 如果不设置，则用默认设置
 func SetFieldName(id, collection string) {
-	field.Id = id
+	field.ID = id
 	field.Collection = collection
 }
 
@@ -31,14 +29,14 @@ func AutoInc(c *mgo.Collection, name string) (id int, err error) {
 }
 
 // 批量申请一段id
-func ApplyBatchIds(c *mgo.Collection, name string, amount int) (id int, err error) {
+func ApplyBatchIDs(c *mgo.Collection, name string, amount int) (id int, err error) {
 	return incr(c, name, amount)
 }
 
 func incr(c *mgo.Collection, name string, step int) (id int, err error) {
-	result := make(map[string]interface{})
+	result := make(map[string]any)
 	change := mgo.Change{
-		Update:    bson.M{"$inc": bson.M{field.Id: step}},
+		Update:    bson.M{"$inc": bson.M{field.ID: step}},
 		Upsert:    true,
 		ReturnNew: true,
 	}
@@ -46,13 +44,13 @@ func incr(c *mgo.Collection, name string, step int) (id int, err error) {
 	if err != nil {
 		return
 	}
-	id, ok := result[field.Id].(int)
+	id, ok := result[field.ID].(int)
 	if ok {
 		return
 	}
-	id64, ok := result[field.Id].(int64)
+	id64, ok := result[field.ID].(int64)
 	if !ok {
-		err = fmt.Errorf("%s is ont int or int64", field.Id)
+		err = fmt.Errorf("%s is ont int or int64", field.ID)
 		return
 	}
 	id = int(id64)

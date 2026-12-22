@@ -20,8 +20,8 @@ type Group struct {
 	NodeIDs []string `json:"nids"`
 }
 
-func GetGroupById(gid string) (g *Group, err error) {
-	if len(gid) == 0 {
+func GetGroupByID(gid string) (g *Group, err error) {
+	if gid == "" {
 		return
 	}
 	resp, err := DefalutClient.Get(conf.Config.Group + gid)
@@ -53,7 +53,7 @@ func GetGroups(nid string) (groups map[string]*Group, err error) {
 			log.Warnf("group[%s] umarshal err: %s", string(g.Key), e.Error())
 			continue
 		}
-		if len(nid) == 0 || group.Included(nid) {
+		if nid == "" || group.Included(nid) {
 			groups[group.ID] = group
 		}
 	}
@@ -72,7 +72,7 @@ func GetGroupFromKv(key, value []byte) (g *Group, err error) {
 	return
 }
 
-func DeleteGroupById(id string) (*client.DeleteResponse, error) {
+func DeleteGroupByID(id string) (*client.DeleteResponse, error) {
 	return DefalutClient.Delete(GroupKey(id))
 }
 
@@ -96,11 +96,11 @@ func (g *Group) Put(modRev int64) (*client.PutResponse, error) {
 func (g *Group) Check() error {
 	g.ID = strings.TrimSpace(g.ID)
 	if !IsValidAsKeyPath(g.ID) {
-		return ErrIllegalNodeGroupId
+		return ErrIllegalNodeGroupID
 	}
 
 	g.Name = strings.TrimSpace(g.Name)
-	if len(g.Name) == 0 {
+	if g.Name == "" {
 		return ErrEmptyNodeGroupName
 	}
 

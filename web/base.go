@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,13 +17,17 @@ import (
 	"github.com/shunfei/cronsun/web/session"
 )
 
+const (
+	emailField   = "email"
+	cleanupField = "cleanup"
+)
+
 var sessManager session.SessionManager
 
 func InitServer() (*http.Server, error) {
 	sessManager = session.NewEtcdStore(cronsun.DefalutClient, conf.Config.Web.Session)
 
-	var err error
-	if err = checkAuthBasicData(); err != nil {
+	if err := checkAuthBasicData(); err != nil {
 		return nil, err
 	}
 
@@ -30,7 +35,7 @@ func InitServer() (*http.Server, error) {
 }
 
 type Context struct {
-	Data    map[interface{}]interface{}
+	Data    map[any]any
 	Session *session.Session
 	todos   []func()
 	R       *http.Request
@@ -42,7 +47,7 @@ func newContext(w http.ResponseWriter, r *http.Request) *Context {
 		R:     r,
 		W:     w,
 		todos: make([]func(), 0, 2),
-		Data:  make(map[interface{}]interface{}, 2),
+		Data:  make(map[any]any, 2),
 	}
 }
 
@@ -58,7 +63,7 @@ func (ctx *Context) Done() {
 }
 
 type BaseHandler struct {
-	Ctx          map[string]interface{}
+	Ctx          map[string]any
 	BeforeHandle func(ctx *Context) (abort bool)
 	Handle       func(ctx *Context)
 }
@@ -126,8 +131,8 @@ func authHandler(needAuth bool, reqRole cronsun.Role) func(*Context) bool {
 func (b BaseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		// handle all the error
-		err_ := recover()
-		if err_ == nil {
+		panicErr := recover()
+		if panicErr == nil {
 			return
 		}
 
@@ -138,7 +143,7 @@ func (b BaseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		outJSONWithCode(w, http.StatusInternalServerError, "Internal Server Error")
 
-		log.Errorf("%v\n\n%s\n", err_, stack)
+		log.Errorf("%v\n\n%s\n", panicErr, stack)
 	}()
 
 	ctx := newContext(w, r)
@@ -153,31 +158,29 @@ func (b BaseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.Handle(ctx)
 }
 
-func outJSONWithCode(w http.ResponseWriter, httpCode int, data interface{}) {
+func outJSONWithCode(w http.ResponseWriter, httpCode int, data any) {
 	w.Header().Set("Content-Type", "application/json")
-	s := ""
 	b, err := json.Marshal(data)
 	if err != nil {
-		s = `{"error":"json.Marshal error"}`
 		w.WriteHeader(http.StatusInternalServerError)
-	} else {
-		s = string(b)
-		w.WriteHeader(httpCode)
+		_, _ = fmt.Fprint(w, `{"error":"json.Marshal error"}`)
+		return
 	}
-	_, _ = fmt.Fprint(w, s)
+	w.WriteHeader(httpCode)
+	_, _ = fmt.Fprint(w, string(b))
 }
 
-func outJSON(w http.ResponseWriter, data interface{}) {
+func outJSON(w http.ResponseWriter, data any) {
 	outJSONWithCode(w, http.StatusOK, data)
 }
 
-func getStringArrayFromQuery(name, sep string, r *http.Request) (arr []string) {
+func getStringArrayFromQuery(name string, r *http.Request) (arr []string) {
 	val := strings.TrimSpace(r.FormValue(name))
-	if len(val) == 0 {
+	if val == "" {
 		return
 	}
 
-	return strings.Split(val, sep)
+	return strings.Split(val, ",")
 }
 
 func getPage(page string) int {
@@ -201,8 +204,8 @@ func getPageSize(ps string) int {
 
 func getTime(t string) time.Time {
 	t = strings.TrimSpace(t)
-	time, _ := time.ParseInLocation("2006-01-02", t, time.Local)
-	return time
+	parsed, _ := time.ParseInLocation("2006-01-02", t, time.Local)
+	return parsed
 }
 
 func getStringVal(n string, r *http.Request) string {
@@ -210,13 +213,7 @@ func getStringVal(n string, r *http.Request) string {
 }
 
 func InStringArray(k string, ss []string) bool {
-	for i := range ss {
-		if ss[i] == k {
-			return true
-		}
-	}
-
-	return false
+	return slices.Contains(ss, k)
 }
 
 func UniqueStringArray(a []string) []string {
@@ -229,8 +226,8 @@ func UniqueStringArray(a []string) []string {
 	index := 0
 
 loopa:
-	for i := 0; i < al; i++ {
-		for j := 0; j < index; j++ {
+	for i := range al {
+		for j := range index {
 			if a[i] == ret[j] {
 				continue loopa
 			}

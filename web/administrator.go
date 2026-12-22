@@ -2,16 +2,18 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
-	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/log"
 	mgo "gopkg.in/mgo.v2"
 	"gopkg.in/mgo.v2/bson"
+
+	"github.com/shunfei/cronsun"
+	"github.com/shunfei/cronsun/log"
 )
 
 type Administrator struct{}
@@ -36,14 +38,13 @@ type Account struct {
 }
 
 func (admin *Administrator) GetAccountList(ctx *Context) {
-
 	list, err := cronsun.GetAccounts(nil)
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	var alist = make([]Account, len(list))
+	alist := make([]Account, len(list))
 	for i := range list {
 		alist[i] = Account{
 			Role:       list[i].Role,
@@ -59,7 +60,7 @@ func (admin *Administrator) GetAccountList(ctx *Context) {
 
 func (admin *Administrator) GetAccount(ctx *Context) {
 	vars := mux.Vars(ctx.R)
-	email := strings.TrimSpace(vars["email"])
+	email := strings.TrimSpace(vars[emailField])
 	if email == "" {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "Email required.")
 		return
@@ -67,7 +68,7 @@ func (admin *Administrator) GetAccount(ctx *Context) {
 
 	u, err := cronsun.GetAccountByEmail(email)
 	if err != nil {
-		if err == mgo.ErrNotFound {
+		if errors.Is(err, mgo.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusNotFound, fmt.Sprintf("Email [%s] not found.", email))
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -105,13 +106,13 @@ func (admin *Administrator) AddAccount(ctx *Context) {
 	}
 
 	account.Email = strings.TrimSpace(account.Email)
-	if len(account.Email) == 0 {
+	if account.Email == "" {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "Account email is required.")
 		return
 	}
 
 	account.Password = strings.TrimSpace(account.Password)
-	if len(account.Password) == 0 {
+	if account.Password == "" {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "Account password is required.")
 		return
 	}
@@ -172,14 +173,14 @@ func (admin *Administrator) UpdateAccount(ctx *Context) {
 	}
 
 	account.Email = strings.TrimSpace(account.Email)
-	if len(account.Email) == 0 {
+	if account.Email == "" {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "Account email is required.")
 		return
 	}
 
 	originAccount, err := cronsun.GetAccountByEmail(account.OriginEmail)
 	if err != nil {
-		if err == mgo.ErrNotFound {
+		if errors.Is(err, mgo.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusNotFound, "Email not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -192,7 +193,7 @@ func (admin *Administrator) UpdateAccount(ctx *Context) {
 		return
 	}
 
-	var update = bson.M{}
+	update := bson.M{}
 	if !originAccount.Unchangeable {
 		update = bson.M{
 			"status": account.Status,
@@ -201,11 +202,11 @@ func (admin *Administrator) UpdateAccount(ctx *Context) {
 	}
 
 	if account.Email != account.OriginEmail {
-		update["email"] = account.Email
+		update[emailField] = account.Email
 	}
 
 	account.Password = strings.TrimSpace(account.Password)
-	if len(account.Password) != 0 {
+	if account.Password != "" {
 		salt := genSalt()
 		update["salt"] = salt
 		update["password"] = encryptPassword(account.Password, salt)
@@ -216,7 +217,7 @@ func (admin *Administrator) UpdateAccount(ctx *Context) {
 		return
 	}
 
-	err = cronsun.UpdateAccount(bson.M{"email": account.OriginEmail}, update)
+	err = cronsun.UpdateAccount(bson.M{emailField: account.OriginEmail}, update)
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, fmt.Sprintf("Failed to update user: %s.", err.Error()))
 		return

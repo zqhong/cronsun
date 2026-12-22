@@ -25,6 +25,8 @@ func (n *Node) executCsctlCmd(key, value []byte) error {
 		n.RmOldInfo()
 	case cronsun.NodeCmdSync:
 		n.SyncToMgo()
+	default:
+		return cronsun.ErrInvalidNodeCmd
 	}
 
 	log.Infof("%s execute csctl command[%s] success", n.String(), cmd.Cmd.String())

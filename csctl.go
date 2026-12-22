@@ -46,11 +46,11 @@ func ToNodeCmd(cmd string) (NodeCmd, error) {
 
 type CsctlCmd struct {
 	// the command send to node
-	Cmd NodeCmd
+	Cmd NodeCmd `json:"Cmd"`
 	// the node ids that needs to execute the command, empty means all node
-	Include []string
+	Include []string `json:"Include"`
 	// the node ids that doesn't need to execute the command, empty means none
-	Exclude []string
+	Exclude []string `json:"Exclude"`
 }
 
 // 执行 csctl 发送的命令

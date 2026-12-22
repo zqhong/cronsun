@@ -14,14 +14,12 @@ import (
 	"github.com/shunfei/cronsun/log"
 )
 
-var (
-	lID *leaseID
-)
+var lID *leaseID
 
 // 维持 lease id 服务
 func StartProc() error {
 	lID = &leaseID{
-		ttl:  conf.Config.ProcTtl,
+		ttl:  conf.Config.ProcTTL,
 		lk:   new(sync.RWMutex),
 		done: make(chan struct{}),
 	}
@@ -35,14 +33,14 @@ func StartProc() error {
 	return err
 }
 
-func Reload(i interface{}) {
-	if lID.ttl == conf.Config.ProcTtl {
+func Reload(i any) {
+	if lID.ttl == conf.Config.ProcTTL {
 		return
 	}
 
 	close(lID.done)
-	lID.done, lID.ttl = make(chan struct{}), conf.Config.ProcTtl
-	if conf.Config.ProcTtl == 0 {
+	lID.done, lID.ttl = make(chan struct{}), conf.Config.ProcTTL
+	if conf.Config.ProcTTL == 0 {
 		return
 	}
 
@@ -52,7 +50,7 @@ func Reload(i interface{}) {
 	go lID.keepAlive()
 }
 
-func Exit(i interface{}) {
+func Exit(i any) {
 	if lID.done != nil {
 		close(lID.done)
 	}
@@ -136,8 +134,8 @@ type Process struct {
 	// parse from value
 	ProcessVal
 
-	running int32
-	hasPut  int32
+	running atomic.Int32
+	hasPut  atomic.Int32
 	wg      sync.WaitGroup
 	done    chan struct{}
 }
@@ -149,7 +147,7 @@ type ProcessVal struct {
 
 func GetProcFromKey(key string) (proc *Process, err error) {
 	ss := strings.Split(key, "/")
-	var sslen = len(ss)
+	sslen := len(ss)
 	if sslen < 5 {
 		err = fmt.Errorf("invalid proc key [%s]", key)
 		return
@@ -191,11 +189,11 @@ func (j *Job) CountRunning() (int64, error) {
 // 有可能某种原因，put 命令已经发送到 etcd server
 // 目前已知的 deadline 会出现此情况
 func (p *Process) put() (err error) {
-	if atomic.LoadInt32(&p.running) != 1 {
+	if p.running.Load() != 1 {
 		return
 	}
 
-	if !atomic.CompareAndSwapInt32(&p.hasPut, 0, 1) {
+	if !p.hasPut.CompareAndSwap(0, 1) {
 		return
 	}
 
@@ -215,7 +213,7 @@ func (p *Process) put() (err error) {
 }
 
 func (p *Process) del() error {
-	if atomic.LoadInt32(&p.hasPut) != 1 {
+	if p.hasPut.Load() != 1 {
 		return nil
 	}
 
@@ -228,7 +226,7 @@ func (p *Process) Start() {
 		return
 	}
 
-	if !atomic.CompareAndSwapInt32(&p.running, 0, 1) {
+	if !p.running.CompareAndSwap(0, 1) {
 		return
 	}
 
@@ -240,8 +238,7 @@ func (p *Process) Start() {
 	}
 
 	p.done = make(chan struct{})
-	p.wg.Add(1)
-	go func() {
+	p.wg.Go(func() {
 		select {
 		case <-p.done:
 		case <-time.After(time.Duration(conf.Config.ProcReq) * time.Second):
@@ -249,8 +246,7 @@ func (p *Process) Start() {
 				log.Warnf("proc put[%s] err: %s", p.Key(), err.Error())
 			}
 		}
-		p.wg.Done()
-	}()
+	})
 }
 
 func (p *Process) Stop() {
@@ -258,7 +254,7 @@ func (p *Process) Stop() {
 		return
 	}
 
-	if !atomic.CompareAndSwapInt32(&p.running, 1, 0) {
+	if !p.running.CompareAndSwap(1, 0) {
 		return
 	}
 

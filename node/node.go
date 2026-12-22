@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/robfig/cron/v3"
+	client "go.etcd.io/etcd/client/v3"
+
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
 	"github.com/shunfei/cronsun/utils"
-	client "go.etcd.io/etcd/client/v3"
 )
 
 // Node 执行 cron 命令服务的结构体
@@ -75,7 +76,7 @@ func NewNode(cfg *conf.Conf) (n *Node, err error) {
 		link:   newLink(8),
 		delIDs: make(map[string]bool, 8),
 
-		ttl:  cfg.Ttl,
+		ttl:  cfg.TTL,
 		done: make(chan struct{}),
 	}
 	return
@@ -112,7 +113,7 @@ func (n *Node) set() error {
 }
 
 func (n *Node) writePIDFile() {
-	if len(n.PIDFile) == 0 {
+	if n.PIDFile == "" {
 		return
 	}
 
@@ -122,14 +123,14 @@ func (n *Node) writePIDFile() {
 	}
 
 	dir := path.Dir(n.PIDFile)
-	err := os.MkdirAll(dir, 0755)
+	err := os.MkdirAll(dir, 0o750)
 	if err != nil {
 		log.Errorf("Failed to write pid file: %s. you can change PIDFile config in base.json", err)
 		return
 	}
 
 	n.PIDFile = path.Join(dir, filename)
-	err = os.WriteFile(n.PIDFile, []byte(n.PID), 0644)
+	err = os.WriteFile(n.PIDFile, []byte(n.PID), 0o600)
 	if err != nil {
 		log.Errorf("Failed to write pid file: %s. you can change PIDFile config in base.json", err)
 		return
@@ -137,7 +138,7 @@ func (n *Node) writePIDFile() {
 }
 
 func (n *Node) removePIDFile() {
-	if len(n.PIDFile) == 0 {
+	if n.PIDFile == "" {
 		return
 	}
 
@@ -511,25 +512,25 @@ func (n *Node) watchExecutingProc() {
 
 	for wresp := range rch {
 		for _, ev := range wresp.Events {
-			switch {
-			case ev.IsModify():
-				key := string(ev.Kv.Key)
-				process, err := cronsun.GetProcFromKey(key)
-				if err != nil {
-					log.Warnf("err: %s, kv: %s", err.Error(), ev.Kv.String())
-					continue
-				}
+			if !ev.IsModify() {
+				continue
+			}
+			key := string(ev.Kv.Key)
+			process, err := cronsun.GetProcFromKey(key)
+			if err != nil {
+				log.Warnf("err: %s, kv: %s", err.Error(), ev.Kv.String())
+				continue
+			}
 
-				val := string(ev.Kv.Value)
-				pv := &cronsun.ProcessVal{}
-				err = json.Unmarshal([]byte(val), pv)
-				if err != nil {
-					continue
-				}
-				process.ProcessVal = *pv
-				if process.Killed {
-					n.KillExcutingProc(process)
-				}
+			val := string(ev.Kv.Value)
+			pv := &cronsun.ProcessVal{}
+			err = json.Unmarshal([]byte(val), pv)
+			if err != nil {
+				continue
+			}
+			process.ProcessVal = *pv
+			if process.Killed {
+				n.KillExcutingProc(process)
 			}
 		}
 	}
@@ -628,7 +629,7 @@ func (n *Node) startWatchers() {
 }
 
 // 停止服务
-func (n *Node) Stop(i interface{}) {
+func (n *Node) Stop(i any) {
 	n.Down()
 	close(n.done)
 	_, _ = n.Del()

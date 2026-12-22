@@ -29,9 +29,9 @@ func (n *Node) UpdateGroup(ctx *Context) {
 		_ = ctx.R.Body.Close()
 	}()
 
-	var successCode = http.StatusOK
+	successCode := http.StatusOK
 	g.ID = strings.TrimSpace(g.ID)
-	if len(g.ID) == 0 {
+	if g.ID == "" {
 		successCode = http.StatusCreated
 		g.ID = cronsun.NextID()
 	}
@@ -42,7 +42,7 @@ func (n *Node) UpdateGroup(ctx *Context) {
 	}
 
 	// @TODO modRev
-	var modRev int64 = 0
+	var modRev int64
 	if _, err = g.Put(modRev); err != nil {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
@@ -61,9 +61,9 @@ func (n *Node) GetGroups(ctx *Context) {
 	outJSON(ctx.W, list)
 }
 
-func (n *Node) GetGroupByGroupId(ctx *Context) {
+func (n *Node) GetGroupByGroupID(ctx *Context) {
 	vars := mux.Vars(ctx.R)
-	g, err := cronsun.GetGroupById(vars["id"])
+	g, err := cronsun.GetGroupByID(vars["id"])
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
@@ -78,13 +78,13 @@ func (n *Node) GetGroupByGroupId(ctx *Context) {
 
 func (n *Node) DeleteGroup(ctx *Context) {
 	vars := mux.Vars(ctx.R)
-	groupId := strings.TrimSpace(vars["id"])
-	if len(groupId) == 0 {
+	groupID := strings.TrimSpace(vars["id"])
+	if groupID == "" {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "empty node ground id.")
 		return
 	}
 
-	_, err := cronsun.DeleteGroupById(groupId)
+	_, err := cronsun.DeleteGroupByID(groupID)
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
@@ -92,7 +92,7 @@ func (n *Node) DeleteGroup(ctx *Context) {
 
 	gresp, err := cronsun.DefalutClient.Get(conf.Config.Cmd, v3.WithPrefix())
 	if err != nil {
-		errstr := fmt.Sprintf("failed to fetch jobs from etcd after deleted node group[%s]: %s", groupId, err.Error())
+		errstr := fmt.Sprintf("failed to fetch jobs from etcd after deleted node group[%s]: %s", groupID, err.Error())
 		log.Errorf(errstr)
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, errstr)
 		return
@@ -112,7 +112,7 @@ func (n *Node) DeleteGroup(ctx *Context) {
 		for j := range job.Rules {
 			var ngs []string
 			for _, gid := range job.Rules[j].GroupIDs {
-				if gid != groupId {
+				if gid != groupID {
 					ngs = append(ngs, gid)
 				}
 			}
@@ -169,7 +169,7 @@ func (n *Node) GetNodes(ctx *Context) {
 func (n *Node) DeleteNode(ctx *Context) {
 	vars := mux.Vars(ctx.R)
 	ip := strings.TrimSpace(vars["ip"])
-	if len(ip) == 0 {
+	if ip == "" {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "node ip is required.")
 		return
 	}
@@ -192,7 +192,7 @@ func (n *Node) DeleteNode(ctx *Context) {
 	}
 
 	// remove node from group
-	var errmsg = "failed to remove node %s from groups, please remove it manually: %s"
+	errmsg := "failed to remove node %s from groups, please remove it manually: %s"
 	resp, err = cronsun.DefalutClient.Get(conf.Config.Group, v3.WithPrefix())
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, fmt.Sprintf(errmsg, ip, err.Error()))
@@ -207,7 +207,7 @@ func (n *Node) DeleteNode(ctx *Context) {
 			return
 		}
 
-		var nids = make([]string, 0, len(g.NodeIDs))
+		nids := make([]string, 0, len(g.NodeIDs))
 		for _, nid := range g.NodeIDs {
 			if nid != ip {
 				nids = append(nids, nid)

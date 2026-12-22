@@ -27,7 +27,7 @@ func main() {
 	flag.Parse()
 
 	lcf := zap.NewDevelopmentConfig()
-	lcf.Level.SetLevel(zapcore.Level(*level))
+	lcf.Level.SetLevel(zapcore.Level(*level)) //nolint:gosec // 日志级别参数限定在 -1~2
 	lcf.Development = false
 	logger, err := lcf.Build(zap.AddCallerSkip(1))
 	if err != nil {
@@ -59,8 +59,8 @@ func main() {
 	if conf.Config.Mail.Enable {
 		var noticer cronsun.Noticer
 
-		if len(conf.Config.Mail.HttpAPI) > 0 {
-			noticer = &cronsun.HttpAPI{}
+		if conf.Config.Mail.HTTPAPI != "" {
+			noticer = &cronsun.HTTPAPI{}
 		} else {
 			mailer, err := cronsun.NewMail(30 * time.Second)
 			if err != nil {
@@ -73,10 +73,10 @@ func main() {
 	}
 
 	period := int64(conf.Config.Web.LogCleaner.EveryMinute)
-	var stopCleaner func(interface{})
+	var stopCleaner func(any)
 	if period > 0 {
 		closeChan := web.RunLogCleaner(time.Duration(period)*time.Minute, time.Duration(conf.Config.Web.LogCleaner.ExpirationDays)*time.Hour*24)
-		stopCleaner = func(i interface{}) {
+		stopCleaner = func(i any) {
 			close(closeChan)
 		}
 	}

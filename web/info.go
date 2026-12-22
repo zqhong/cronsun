@@ -12,7 +12,7 @@ import (
 type Info struct{}
 
 func (inf *Info) Overview(ctx *Context) {
-	var overview = struct {
+	overview := struct {
 		TotalJobs        int64                   `json:"totalJobs"`
 		JobExecuted      *cronsun.StatExecuted   `json:"jobExecuted"`
 		JobExecutedDaily []*cronsun.StatExecuted `json:"jobExecutedDaily"`
@@ -28,7 +28,7 @@ func (inf *Info) Overview(ctx *Context) {
 	list := make([]*cronsun.StatExecuted, days)
 	cur := begin
 
-	for i := 0; i < days; i++ {
+	for i := range days {
 		date := cur.Format("2006-01-02")
 		var se *cronsun.StatExecuted
 

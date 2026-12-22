@@ -59,17 +59,17 @@ type Conf struct {
 	PIDFile  string
 	UUIDFile string
 
-	Ttl        int64 // 节点超时时间，单位秒
+	TTL        int64 `json:"Ttl"` // 节点超时时间，单位秒
 	ReqTimeout int   // 请求超时时间，单位秒
 	// 执行任务信息过期时间，单位秒
 	// 0 为不过期
-	ProcTtl int64
+	ProcTTL int64 `json:"ProcTtl"`
 	// 记录任务执行中的信息的执行时间阀值，单位秒
 	// 0 为不限制
 	ProcReq int64
 	// 单机任务锁过期时间，单位秒
 	// 默认 300
-	LockTtl int64
+	LockTTL int64 `json:"LockTtl"`
 
 	Etcd *etcdConfig
 	Mgo  *db.Config
@@ -114,7 +114,7 @@ type MailConf struct {
 	Enable bool
 	To     []string
 	// 如果配置，则按 http api 方式发送，否则按 smtp 方式发送
-	HttpAPI string
+	HTTPAPI string `json:"HttpAPI"`
 	// 如果此时间段内没有邮件发送，则关闭 SMTP 连接，单位/秒
 	Keepalive int64
 	*gomail.Dialer
@@ -149,7 +149,7 @@ var errUUIDFilePathRequired = errors.New("the UUIDFile file path is required, se
 
 func (c *Conf) UUID() (string, error) {
 	c.UUIDFile = strings.TrimSpace(c.UUIDFile)
-	if len(c.UUIDFile) == 0 {
+	if c.UUIDFile == "" {
 		return "", errUUIDFilePathRequired
 	}
 	c.UUIDFile = path.Clean(c.UUIDFile)
@@ -177,13 +177,13 @@ func (c *Conf) genUUID() (string, error) {
 	}
 
 	uuidDir := path.Dir(c.UUIDFile)
-	if err := os.MkdirAll(uuidDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to write UUID to file: %s. you can change UUIDFile config in base.json", err)
+	if err := os.MkdirAll(uuidDir, 0o750); err != nil {
+		return "", fmt.Errorf("failed to write UUID to file: %w. you can change UUIDFile config in base.json", err)
 	}
 
-	err = os.WriteFile(c.UUIDFile, []byte(u.String()), 0600)
+	err = os.WriteFile(c.UUIDFile, []byte(u.String()), 0o600)
 	if err != nil {
-		return "", fmt.Errorf("failed to write UUID to file: %s. you can change UUIDFile config in base.json", err)
+		return "", fmt.Errorf("failed to write UUID to file: %w. you can change UUIDFile config in base.json", err)
 	}
 
 	return u.String(), nil
@@ -202,11 +202,11 @@ func (c *Conf) parse(confFile string) error {
 	c.Etcd.conf.Password = c.Etcd.Password
 	c.Etcd.conf.Endpoints = c.Etcd.Endpoints
 
-	if c.Ttl <= 0 {
-		c.Ttl = 10
+	if c.TTL <= 0 {
+		c.TTL = 10
 	}
-	if c.LockTtl < 2 {
-		c.LockTtl = 300
+	if c.LockTTL < 2 {
+		c.LockTTL = 300
 	}
 	if c.Mail.Keepalive <= 0 {
 		c.Mail.Keepalive = 30
@@ -214,7 +214,8 @@ func (c *Conf) parse(confFile string) error {
 	if c.Mgo.Timeout <= 0 {
 		c.Mgo.Timeout = 10 * time.Second
 	} else {
-		c.Mgo.Timeout *= time.Second
+		// 配置文件中的 Timeout 单位为秒
+		c.Mgo.Timeout = time.Duration(int64(c.Mgo.Timeout) * int64(time.Second))
 	}
 
 	if c.Web != nil {
@@ -252,9 +253,9 @@ func (c *Conf) watch(confFile string) error {
 			select {
 			case <-exitChan:
 				return
-			case event := <-watcher.Events:
+			case ev := <-watcher.Events:
 				// 保存文件时会产生多个事件
-				if event.Op&(fsnotify.Write|fsnotify.Chmod) > 0 {
+				if ev.Op&(fsnotify.Write|fsnotify.Chmod) > 0 {
 					update = true
 				}
 				timer.Reset(duration)
@@ -293,7 +294,7 @@ func (c *Conf) reload(confFile string) {
 	log.Infof("config file[%s] reload success", confFile)
 }
 
-func Exit(i interface{}) {
+func Exit(i any) {
 	close(exitChan)
 	if watcher != nil {
 		_ = watcher.Close()

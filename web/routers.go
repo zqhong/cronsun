@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -95,7 +96,7 @@ func initRouters() (s *http.Server, err error) {
 	h = NewAuthHandler(nodeHandler.GetGroups, cronsun.Reporter)
 	subrouter.Handle("/node/groups", h).Methods("GET")
 	// get a node group by group id
-	h = NewAuthHandler(nodeHandler.GetGroupByGroupId, cronsun.Reporter)
+	h = NewAuthHandler(nodeHandler.GetGroupByGroupID, cronsun.Reporter)
 	subrouter.Handle("/node/group/{id}", h).Methods("GET")
 	// create/update a node group
 	h = NewAuthHandler(nodeHandler.UpdateGroup, cronsun.Developer)
@@ -114,7 +115,8 @@ func initRouters() (s *http.Server, err error) {
 	r.NotFoundHandler = NewBaseHandler(notFoundHandler)
 
 	s = &http.Server{
-		Handler: r,
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return s, nil
 }
@@ -143,13 +145,10 @@ func (s *embeddedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(fp) > 0 {
+	if fp != "" {
 		fp += "/"
 	}
 	fp += s.IndexFile
-
-	// w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
-	// w.Header().Set("Expires", "0")
 
 	b, err = Asset(fp)
 	if err == nil {

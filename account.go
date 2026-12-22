@@ -8,7 +8,9 @@ import (
 )
 
 const (
-	Coll_Account = "account"
+	CollAccount = "account"
+
+	accountEmailField = "email"
 )
 
 type Account struct {
@@ -68,40 +70,39 @@ func (s UserStatus) Defined() bool {
 }
 
 func GetAccounts(query bson.M) (list []Account, err error) {
-	err = mgoDB.WithC(Coll_Account, func(c *mgo.Collection) error {
+	err = mgoDB.WithC(CollAccount, func(c *mgo.Collection) error {
 		return c.Find(query).All(&list)
 	})
 	return
 }
 
 func GetAccountByEmail(email string) (u *Account, err error) {
-	err = mgoDB.FindOne(Coll_Account, bson.M{"email": email}, &u)
+	err = mgoDB.FindOne(CollAccount, bson.M{accountEmailField: email}, &u)
 	return
 }
 
 func CreateAccount(u *Account) error {
 	u.ID = bson.NewObjectId()
 	u.CreateTime = time.Now()
-	return mgoDB.Insert(Coll_Account, u)
-
+	return mgoDB.Insert(CollAccount, u)
 }
 
-func UpdateAccount(query bson.M, change bson.M) error {
-	return mgoDB.WithC(Coll_Account, func(c *mgo.Collection) error {
+func UpdateAccount(query, change bson.M) error {
+	return mgoDB.WithC(CollAccount, func(c *mgo.Collection) error {
 		return c.Update(query, bson.M{"$set": change})
 	})
 }
 
 func BanAccount(email string) error {
-	return mgoDB.WithC(Coll_Account, func(c *mgo.Collection) error {
-		return c.Update(bson.M{"email": email}, bson.M{"$set": bson.M{"status": UserBanned}})
+	return mgoDB.WithC(CollAccount, func(c *mgo.Collection) error {
+		return c.Update(bson.M{accountEmailField: email}, bson.M{"$set": bson.M{"status": UserBanned}})
 	})
 }
 
 func EnsureAccountIndex() error {
-	return mgoDB.WithC(Coll_Account, func(c *mgo.Collection) error {
+	return mgoDB.WithC(CollAccount, func(c *mgo.Collection) error {
 		return c.EnsureIndex(mgo.Index{
-			Key:    []string{"email"},
+			Key:    []string{accountEmailField},
 			Unique: true,
 		})
 	})

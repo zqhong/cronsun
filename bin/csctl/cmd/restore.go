@@ -3,6 +3,7 @@ package cmd
 import (
 	"archive/zip"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -25,11 +26,11 @@ var RestoreCmd = &cobra.Command{
 	Short: "restore job & group data",
 	Run: func(cmd *cobra.Command, args []string) {
 		var err error
-		var ea = NewExitAction()
+		ea := NewExitAction()
 
 		restoreFile = strings.TrimSpace(restoreFile)
-		if len(restoreFile) == 0 {
-			ea.Exit("backup file is required")
+		if restoreFile == "" {
+			ea.Exitf("backup file is required")
 		}
 
 		r, err := zip.OpenReader(restoreFile)
@@ -87,11 +88,13 @@ func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.Wait
 	for {
 		// read length of key
 		n, err := fixRead(r, keyLenBuf)
-		if err == io.EOF && n != 0 {
-			return fmt.Errorf("unexcepted data, the file may broken")
-		} else if err == io.EOF && n == 0 {
+		if errors.Is(err, io.EOF) {
+			if n != 0 {
+				return errors.New("unexcepted data, the file may broken")
+			}
 			break
-		} else if err != nil {
+		}
+		if err != nil {
 			return err
 		}
 		keyLen := binary.LittleEndian.Uint16(keyLenBuf)
@@ -112,7 +115,7 @@ func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.Wait
 		if len(valBuf) < int(valLen) {
 			valBuf = make([]byte, valLen*2)
 		}
-		if _, err = fixRead(r, valBuf[:valLen]); err != nil && err != io.EOF {
+		if _, err = fixRead(r, valBuf[:valLen]); err != nil && !errors.Is(err, io.EOF) {
 			return err
 		}
 		value := valBuf[:valLen]
@@ -139,8 +142,8 @@ func startRestoreProcess() (chan *kv, *sync.WaitGroup) {
 				if err != nil {
 					if retries == maxResries {
 						fmt.Println("[Error] restore err:", err)
-						fmt.Println("\tKey: ", string(_kv.k))
-						fmt.Println("\tValue: ", string(_kv.v))
+						fmt.Println("\tKey: ", _kv.k)
+						fmt.Println("\tValue: ", _kv.v)
 					}
 					continue
 				}
