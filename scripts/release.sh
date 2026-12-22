@@ -1,4 +1,8 @@
 #!/bin/sh
+set -e
+
+ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT_DIR"
 
 # 默认版本号
 version="v0.4.1"
@@ -21,10 +25,11 @@ for os in $goos; do
   echo "Building for $GOOS-$GOARCH..."
 
   # 执行构建脚本
-  sh build.sh
+  sh "$ROOT_DIR/scripts/build.sh"
 
   # 确保打包目录存在
   dist_dir="cronsun-$version"
+  rm -rf "$dist_dir"
   mkdir -p "$dist_dir"
 
   # 移动构建结果到打包目录

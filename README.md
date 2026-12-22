@@ -74,7 +74,7 @@ export GO111MODULE=on
 go get -u github.com/shunfei/cronsun
 cd $GOPATH/src/github.com/shunfei/cronsun
 go mod vendor
-sh build.sh
+sh scripts/build.sh
 ```
 
 ### Run

@@ -1,0 +1,30 @@
+.DEFAULT_GOAL := help
+
+.PHONY: help build ui release test test-race vet fmt clean
+
+help: ## 显示可用命令
+	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z_-]+:.*## / {printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+build: ## 编译全部二进制到 dist/
+	sh scripts/build.sh
+
+ui: ## 构建前端并重新生成内嵌静态资源（web/static_assets.go）
+	sh scripts/gen_bindata.sh
+
+release: ## 交叉编译并打包发布 zip（用法：make release VERSION=v0.4.1）
+	sh scripts/release.sh $(VERSION)
+
+test: ## 运行全部测试
+	go test ./...
+
+test-race: ## 运行全部测试并开启竞态检测
+	go test -race ./...
+
+vet: ## 运行 go vet 静态检查
+	go vet ./...
+
+fmt: ## 格式化 Go 代码
+	gofmt -w .
+
+clean: ## 清理构建产物
+	rm -rf dist web/ui/dist

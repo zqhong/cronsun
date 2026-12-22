@@ -76,7 +76,7 @@ go get -u github.com/shunfei/cronsun
 cd $GOPATH/src/github.com/shunfei/cronsun
 go mod vendor
 # 如果 go mod vendor 下载失败，请尝试 https://goproxy.io
-sh build.sh
+sh scripts/build.sh
 ```
 
 ### 运行
@@ -129,9 +129,9 @@ yarn install
 yarn run dev
 
 # 更新生产环境的前端代码
-## 注意这里的路径，需要回到项目目录执行
-cd web
-bash -x gen_bindata.sh
+## 回到项目根目录执行
+cd ../..
+bash -x scripts/gen_bindata.sh
 ```
 
 ## 致谢
