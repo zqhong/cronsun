@@ -4,6 +4,7 @@ import "errors"
 
 var (
 	ErrNotFound        = errors.New("record not found")
+	ErrInvalidID       = errors.New("invalid record id")
 	ErrValueMayChanged = errors.New("the value has been changed by others on this time")
 	ErrNotInitialized  = errors.New("storage or coordinator is not initialized")
 

@@ -23,7 +23,7 @@ func TestIntegrationJobLogs(t *testing.T) {
 
 	now := time.Now().Truncate(time.Second)
 	l1 := &cronsun.JobLog{
-		ID:        bson.NewObjectId(),
+		ID:        bson.NewObjectId().Hex(),
 		JobID:     "job-a",
 		JobGroup:  "g1",
 		Name:      "Alpha Job",
@@ -37,7 +37,7 @@ func TestIntegrationJobLogs(t *testing.T) {
 		EndTime:   now.Add(-48*time.Hour + time.Minute),
 	}
 	l2 := &cronsun.JobLog{
-		ID:        bson.NewObjectId(),
+		ID:        bson.NewObjectId().Hex(),
 		JobID:     "job-b",
 		JobGroup:  "g1",
 		Name:      "Beta Job",
@@ -51,7 +51,7 @@ func TestIntegrationJobLogs(t *testing.T) {
 		EndTime:   now.Add(-24*time.Hour + 2*time.Minute),
 	}
 	l3 := &cronsun.JobLog{
-		ID:        bson.NewObjectId(),
+		ID:        bson.NewObjectId().Hex(),
 		JobID:     "job-a",
 		JobGroup:  "g1",
 		Name:      "Alpha Job",
@@ -65,14 +65,15 @@ func TestIntegrationJobLogs(t *testing.T) {
 		EndTime:   now.Add(-9 * time.Minute),
 	}
 	for _, l := range []*cronsun.JobLog{l1, l2, l3} {
-		require.NoError(t, cronsun.GetDb().Insert(cronsun.CollJobLog, l))
+		insertJobLogDoc(t, l)
 	}
 
-	latest1 := &cronsun.JobLatestLog{RefLogID: l3.ID.Hex(), JobLog: *l3}
-	latest1.ID = bson.NewObjectId()
-	latest2 := &cronsun.JobLatestLog{RefLogID: l2.ID.Hex(), JobLog: *l2}
-	latest2.ID = bson.NewObjectId()
-	require.NoError(t, cronsun.GetDb().Insert(cronsun.CollJobLatestLog, latest1, latest2))
+	latest1 := &cronsun.JobLatestLog{RefLogID: l3.ID, JobLog: *l3}
+	latest1.ID = bson.NewObjectId().Hex()
+	latest2 := &cronsun.JobLatestLog{RefLogID: l2.ID, JobLog: *l2}
+	latest2.ID = bson.NewObjectId().Hex()
+	insertJobLatestLogDoc(t, latest1)
+	insertJobLatestLogDoc(t, latest2)
 
 	getLogs := func(query url.Values) logPager {
 		t.Helper()
@@ -86,7 +87,7 @@ func TestIntegrationJobLogs(t *testing.T) {
 	pager := getLogs(nil)
 	assert.Equal(t, 1, pager.Total)
 	require.Len(t, pager.List, 3)
-	assert.Equal(t, []bson.ObjectId{l3.ID, l2.ID, l1.ID}, []bson.ObjectId{
+	assert.Equal(t, []string{l3.ID, l2.ID, l1.ID}, []string{
 		pager.List[0].ID, pager.List[1].ID, pager.List[2].ID,
 	})
 	for _, l := range pager.List {
@@ -153,7 +154,7 @@ func TestIntegrationJobLogs(t *testing.T) {
 	expectJSONString(t, admin.get("/v1/log/not-an-id"), http.StatusBadRequest, "invalid ObjectId.")
 	expectNull(t, admin.get("/v1/log/"+bson.NewObjectId().Hex()), http.StatusNotFound)
 
-	r := admin.get("/v1/log/" + l1.ID.Hex())
+	r := admin.get("/v1/log/" + l1.ID)
 	r.expect(t, http.StatusOK)
 	var detail cronsun.JobLog
 	decodeJSON(t, r, &detail)

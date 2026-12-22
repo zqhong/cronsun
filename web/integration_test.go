@@ -288,6 +288,56 @@ func resetTestState(t *testing.T) {
 	require.NoError(t, checkAuthBasicData())
 }
 
+func insertJobLogDoc(t *testing.T, l *cronsun.JobLog) {
+	t.Helper()
+	require.True(t, bson.IsObjectIdHex(l.ID), "job log id should be a valid ObjectId hex")
+	doc := bson.M{
+		"_id":       bson.ObjectIdHex(l.ID),
+		"jobId":     l.JobID,
+		"jobGroup":  l.JobGroup,
+		"user":      l.User,
+		"name":      l.Name,
+		"node":      l.Node,
+		"hostname":  l.Hostname,
+		"ip":        l.IP,
+		"command":   l.Command,
+		"output":    l.Output,
+		"success":   l.Success,
+		"beginTime": l.BeginTime,
+		"endTime":   l.EndTime,
+	}
+	if !l.Cleanup.IsZero() {
+		doc["cleanup"] = l.Cleanup
+	}
+	require.NoError(t, cronsun.GetDb().Insert(cronsun.CollJobLog, doc))
+}
+
+func insertJobLatestLogDoc(t *testing.T, l *cronsun.JobLatestLog) {
+	t.Helper()
+	doc := bson.M{
+		"jobId":     l.JobID,
+		"jobGroup":  l.JobGroup,
+		"user":      l.User,
+		"name":      l.Name,
+		"node":      l.Node,
+		"hostname":  l.Hostname,
+		"ip":        l.IP,
+		"command":   l.Command,
+		"output":    l.Output,
+		"success":   l.Success,
+		"beginTime": l.BeginTime,
+		"endTime":   l.EndTime,
+		"refLogId":  l.RefLogID,
+	}
+	if !l.Cleanup.IsZero() {
+		doc["cleanup"] = l.Cleanup
+	}
+	if bson.IsObjectIdHex(l.ID) {
+		doc["_id"] = bson.ObjectIdHex(l.ID)
+	}
+	require.NoError(t, cronsun.GetDb().Insert(cronsun.CollJobLatestLog, doc))
+}
+
 func disableAuth(t *testing.T) {
 	t.Helper()
 	conf.Config.Web.Auth.Enabled = false

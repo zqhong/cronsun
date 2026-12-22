@@ -183,19 +183,21 @@ func TestIntegrationJobList(t *testing.T) {
 			Rules: []*cronsun.JobRule{{ID: "r3", Timer: "0 0 * * *", GroupIDs: []string{"ng1"}, ExcludeNodeIDs: []string{"n4"}}},
 		})
 
-		require.NoError(t, cronsun.GetDb().Insert(cronsun.CollJobLatestLog, &cronsun.JobLatestLog{
-			ID:        bson.NewObjectId(),
-			JobID:     "j1",
-			JobGroup:  "alpha",
-			Name:      "Job 1",
-			Node:      "n1",
-			Hostname:  "host1",
-			IP:        "10.0.0.1",
-			Success:   true,
-			BeginTime: time.Now().Add(-time.Minute),
-			EndTime:   time.Now(),
-			RefLogID:  bson.NewObjectId().Hex(),
-		}))
+		insertJobLatestLogDoc(t, &cronsun.JobLatestLog{
+			JobLog: cronsun.JobLog{
+				ID:        bson.NewObjectId().Hex(),
+				JobID:     "j1",
+				JobGroup:  "alpha",
+				Name:      "Job 1",
+				Node:      "n1",
+				Hostname:  "host1",
+				IP:        "10.0.0.1",
+				Success:   true,
+				BeginTime: time.Now().Add(-time.Minute),
+				EndTime:   time.Now(),
+			},
+			RefLogID: bson.NewObjectId().Hex(),
+		})
 
 		badJob := cronsun.Job{
 			ID: "j4", Name: "Job 4", Group: "gamma", Command: "echo 4",

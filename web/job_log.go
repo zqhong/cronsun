@@ -28,6 +28,10 @@ func (jl *JobLog) GetDetail(ctx *Context) {
 
 	logDetail, err := cronsun.GetJobLogByID(id)
 	if err != nil {
+		if errors.Is(err, cronsun.ErrInvalidID) {
+			outJSONWithCode(ctx.W, http.StatusBadRequest, "invalid ObjectId.")
+			return
+		}
 		statusCode := http.StatusInternalServerError
 		if errors.Is(err, cronsun.ErrNotFound) {
 			statusCode = http.StatusNotFound

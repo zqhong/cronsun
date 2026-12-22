@@ -249,7 +249,7 @@ func newMongoJobLogStore(d *db.Mdb) *mongoJobLogStore {
 
 func (s *mongoJobLogStore) Get(ctx context.Context, id string) (*JobLog, error) {
 	if !bson.IsObjectIdHex(id) {
-		return nil, ErrNotFound
+		return nil, ErrInvalidID
 	}
 	var rec mongoJobLog
 	err := s.db.FindID(CollJobLog, bson.ObjectIdHex(id), &rec)

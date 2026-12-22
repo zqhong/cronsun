@@ -36,8 +36,7 @@ func Init(baseConfFile string, watchConfiFile bool) (err error) {
 	}
 
 	// init mongoDB
-	mgoDB, err := db.NewMdb(conf.Config.Mgo)
-	if err != nil {
+	if mgoDB, err = db.NewMdb(conf.Config.Mgo); err != nil {
 		return fmt.Errorf("connect to MongoDB %s failed: %w",
 			conf.Config.Mgo.Hosts, err)
 	}

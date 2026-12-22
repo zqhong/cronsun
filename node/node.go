@@ -271,6 +271,11 @@ func (n *Node) loadJobs() (err error) {
 	}
 
 	for _, job := range jobs {
+		if err := job.Valid(); err != nil {
+			log.Warnf("job[%s/%s] is invalid: %s", job.Group, job.ID, err.Error())
+			continue
+		}
+		job.Normalize()
 		job.Init(n.ID, n.Hostname, n.IP)
 		n.addJob(job, false)
 	}

@@ -367,6 +367,11 @@ func GetJobs() (jobs map[string]*Job, err error) {
 	}
 	jobs = make(map[string]*Job, len(list))
 	for _, job := range list {
+		if err := job.Valid(); err != nil {
+			log.Warnf("job[%s/%s] is invalid: %s", job.Group, job.ID, err.Error())
+			continue
+		}
+		job.alone()
 		jobs[job.ID] = job
 	}
 	return jobs, nil
@@ -381,13 +386,22 @@ func WatchJobs(ctx context.Context) (<-chan JobEvent, error) {
 	return coord.WatchJobs(ctx)
 }
 
-func parseJobValue(key, value []byte, version int64) (*Job, error) {
+// decodeJobValue 仅做反序列化，不校验规则，供存储查询与 Web 列表使用。
+func decodeJobValue(key, value []byte, version int64) (*Job, error) {
 	job := new(Job)
 	if err := json.Unmarshal(value, job); err != nil {
 		return nil, fmt.Errorf("job[%s] umarshal err: %s", string(key), err.Error())
 	}
 	job.Version = version
+	job.splitCmd()
+	return job, nil
+}
 
+func parseJobValue(key, value []byte, version int64) (*Job, error) {
+	job, err := decodeJobValue(key, value, version)
+	if err != nil {
+		return nil, err
+	}
 	if err := job.Valid(); err != nil {
 		return nil, err
 	}
@@ -403,6 +417,11 @@ func (j *Job) alone() {
 	if j.Kind == KindAlone {
 		j.Parallels = 1
 	}
+}
+
+// Normalize 修正任务派生字段（例如单机任务并行度固定为 1）。
+func (j *Job) Normalize() {
+	j.alone()
 }
 
 func (j *Job) splitCmd() {

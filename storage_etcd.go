@@ -41,7 +41,7 @@ func (s *etcdJobStore) Get(ctx context.Context, group, id string) (*Job, error) 
 		return nil, ErrNotFound
 	}
 	kv := resp.Kvs[0]
-	return parseJobValue(kv.Key, kv.Value, kv.ModRevision)
+	return decodeJobValue(kv.Key, kv.Value, kv.ModRevision)
 }
 
 func (s *etcdJobStore) List(ctx context.Context, group string) ([]*Job, error) {
@@ -58,10 +58,9 @@ func (s *etcdJobStore) List(ctx context.Context, group string) ([]*Job, error) {
 
 	jobs := make([]*Job, 0, len(resp.Kvs))
 	for _, kv := range resp.Kvs {
-		job, err := parseJobValue(kv.Key, kv.Value, kv.ModRevision)
+		job, err := decodeJobValue(kv.Key, kv.Value, kv.ModRevision)
 		if err != nil {
-			log.Warnf("job[%s] parse err: %s", string(kv.Key), err.Error())
-			continue
+			return nil, err
 		}
 		if group != "" && job.Group != group {
 			continue
