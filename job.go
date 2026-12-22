@@ -35,6 +35,10 @@ const (
 	KindInterval // 一个任务执行间隔内允许执行一次
 )
 
+var jobRuleParser = cron.NewParser(
+	cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
+)
+
 // Job 需要执行的 cron cmd 命令
 // 注册到 /cronsun/cmd/groupName/<id>
 type Job struct {
@@ -304,7 +308,7 @@ func (rule *JobRule) Valid() error {
 		return ErrNilRule
 	}
 
-	sch, err := cron.Parser{}.Parse(rule.Timer)
+	sch, err := jobRuleParser.Parse(rule.Timer)
 	if err != nil {
 		return fmt.Errorf("invalid JobRule[%s], parse err: %s", rule.Timer, err.Error())
 	}
@@ -429,7 +433,7 @@ func (j *Job) GetNextRunTime() time.Time {
 		return nextTime
 	}
 	for i, r := range j.Rules {
-		sch, err := cron.Parser{}.Parse(r.Timer)
+		sch, err := jobRuleParser.Parse(r.Timer)
 		if err != nil {
 			return nextTime
 		}

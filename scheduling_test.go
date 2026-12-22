@@ -1,0 +1,860 @@
+package cronsun
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/robfig/cron/v3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/shunfei/cronsun/conf"
+)
+
+func mustSchedule(t *testing.T, spec string) cron.Schedule {
+	t.Helper()
+
+	sch, err := cron.NewParser(
+		cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
+	).Parse(spec)
+	require.NoError(t, err)
+	return sch
+}
+
+func TestJobRuleValid(t *testing.T) {
+	t.Run("keeps pre-set schedule", func(t *testing.T) {
+		sch := mustSchedule(t, "* * * * * *")
+		rule := &JobRule{Timer: "not a valid timer", Schedule: sch}
+
+		require.NoError(t, rule.Valid())
+		assert.Equal(t, sch, rule.Schedule)
+	})
+
+	t.Run("empty timer returns ErrNilRule", func(t *testing.T) {
+		rule := &JobRule{}
+
+		err := rule.Valid()
+		assert.ErrorIs(t, err, ErrNilRule)
+		assert.Nil(t, rule.Schedule)
+	})
+
+	t.Run("invalid timer returns error", func(t *testing.T) {
+		rule := &JobRule{Timer: "not a valid timer"}
+
+		err := rule.Valid()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid JobRule")
+		assert.Nil(t, rule.Schedule)
+	})
+
+	t.Run("wrong field count returns error", func(t *testing.T) {
+		rule := &JobRule{Timer: "* * * *"}
+
+		err := rule.Valid()
+		require.Error(t, err)
+		assert.Nil(t, rule.Schedule)
+	})
+
+	t.Run("six fields with seconds", func(t *testing.T) {
+		rule := &JobRule{Timer: "0 * * * * *"}
+		now := time.Now()
+
+		require.NoError(t, rule.Valid())
+		require.NotNil(t, rule.Schedule)
+		next := rule.Schedule.Next(now)
+		assert.True(t, next.After(now))
+		assert.LessOrEqual(t, next.Sub(now), time.Minute)
+	})
+
+	t.Run("five fields without seconds", func(t *testing.T) {
+		rule := &JobRule{Timer: "* * * * *"}
+		now := time.Now()
+
+		require.NoError(t, rule.Valid())
+		require.NotNil(t, rule.Schedule)
+		next := rule.Schedule.Next(now)
+		assert.True(t, next.After(now))
+		assert.LessOrEqual(t, next.Sub(now), time.Minute)
+	})
+
+	t.Run("descriptor", func(t *testing.T) {
+		rule := &JobRule{Timer: "@hourly"}
+
+		require.NoError(t, rule.Valid())
+		assert.NotNil(t, rule.Schedule)
+	})
+}
+
+func TestJobGetNextRunTime(t *testing.T) {
+	t.Run("no rules returns zero time", func(t *testing.T) {
+		job := &Job{}
+		assert.True(t, job.GetNextRunTime().IsZero())
+	})
+
+	t.Run("invalid timer returns zero time", func(t *testing.T) {
+		job := &Job{Rules: []*JobRule{{ID: "r1", Timer: "invalid"}}}
+		assert.True(t, job.GetNextRunTime().IsZero())
+	})
+
+	t.Run("invalid timer before valid timer returns zero time", func(t *testing.T) {
+		job := &Job{Rules: []*JobRule{
+			{ID: "r1", Timer: "invalid"},
+			{ID: "r2", Timer: "* * * * * *"},
+		}}
+		assert.True(t, job.GetNextRunTime().IsZero())
+	})
+
+	t.Run("single every-second rule", func(t *testing.T) {
+		before := time.Now()
+		job := &Job{Rules: []*JobRule{{ID: "r1", Timer: "* * * * * *"}}}
+
+		next := job.GetNextRunTime()
+		after := time.Now()
+		require.False(t, next.IsZero())
+		assert.True(t, next.After(before))
+		assert.False(t, next.After(after.Add(time.Second)))
+	})
+
+	t.Run("multiple rules returns earliest next time", func(t *testing.T) {
+		job := &Job{Rules: []*JobRule{
+			{ID: "r1", Timer: "0 0 1 1 *"},
+			{ID: "r2", Timer: "* * * * * *"},
+			{ID: "r3", Timer: "0 * * * * *"},
+		}}
+
+		next := job.GetNextRunTime()
+		after := time.Now()
+		require.False(t, next.IsZero())
+		assert.False(t, next.After(after.Add(time.Second)))
+	})
+
+	t.Run("five-field rule", func(t *testing.T) {
+		before := time.Now()
+		job := &Job{Rules: []*JobRule{{ID: "r1", Timer: "* * * * *"}}}
+
+		next := job.GetNextRunTime()
+		after := time.Now()
+		require.False(t, next.IsZero())
+		assert.True(t, next.After(before))
+		assert.False(t, next.After(after.Add(time.Minute)))
+	})
+}
+
+type zeroSchedule struct{}
+
+func (zeroSchedule) Next(time.Time) time.Time { return time.Time{} }
+
+func TestCmdLockTTL(t *testing.T) {
+	oldLockTTL := conf.Config.LockTTL
+	t.Cleanup(func() { conf.Config.LockTTL = oldLockTTL })
+
+	tests := []struct {
+		name    string
+		timer   string
+		kind    int
+		avgTime int64
+		lockTTL int64
+		want    int64
+	}{
+		{
+			name:    "common every second lower bound",
+			timer:   "* * * * * *",
+			kind:    KindCommon,
+			lockTTL: 300,
+			want:    2,
+		},
+		{
+			name:    "alone every second lower bound",
+			timer:   "* * * * * *",
+			kind:    KindAlone,
+			lockTTL: 300,
+			want:    2,
+		},
+		{
+			name:    "interval every second lower bound",
+			timer:   "* * * * * *",
+			kind:    KindInterval,
+			lockTTL: 300,
+			want:    1,
+		},
+		{
+			name:    "common every minute",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			lockTTL: 300,
+			want:    60,
+		},
+		{
+			name:    "common capped by LockTTL",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			lockTTL: 30,
+			want:    30,
+		},
+		{
+			name:    "common subtracts avg time",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 5000,
+			lockTTL: 300,
+			want:    55,
+		},
+		{
+			name:    "alone subtracts avg time",
+			timer:   "* * * * *",
+			kind:    KindAlone,
+			avgTime: 5000,
+			lockTTL: 300,
+			want:    55,
+		},
+		{
+			name:    "avg time longer than period keeps period",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 100000,
+			lockTTL: 300,
+			want:    60,
+		},
+		{
+			name:    "avg time equal to period falls back to minimum",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 60000,
+			lockTTL: 300,
+			want:    2,
+		},
+		{
+			name:    "interval every minute",
+			timer:   "* * * * *",
+			kind:    KindInterval,
+			lockTTL: 300,
+			want:    58,
+		},
+		{
+			name:    "interval capped by LockTTL",
+			timer:   "* * * * *",
+			kind:    KindInterval,
+			lockTTL: 10,
+			want:    10,
+		},
+		{
+			name:    "common every ten seconds",
+			timer:   "*/10 * * * * *",
+			kind:    KindCommon,
+			lockTTL: 300,
+			want:    10,
+		},
+		{
+			name:    "interval every ten seconds",
+			timer:   "*/10 * * * * *",
+			kind:    KindInterval,
+			lockTTL: 300,
+			want:    8,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conf.Config.LockTTL = tt.lockTTL
+			cmd := &Cmd{
+				Job: &Job{ID: "job1", Kind: tt.kind, AvgTime: tt.avgTime},
+				JobRule: &JobRule{
+					ID:       "r1",
+					Timer:    tt.timer,
+					Schedule: mustSchedule(t, tt.timer),
+				},
+			}
+
+			assert.Equal(t, tt.want, cmd.lockTTL())
+		})
+	}
+
+	t.Run("zero interval schedule returns zero", func(t *testing.T) {
+		cmd := &Cmd{
+			Job:     &Job{ID: "job1"},
+			JobRule: &JobRule{ID: "r1", Schedule: zeroSchedule{}},
+		}
+
+		assert.Zero(t, cmd.lockTTL())
+		assert.Nil(t, cmd.lock())
+	})
+
+	t.Run("newLock copies kind and ttl", func(t *testing.T) {
+		conf.Config.LockTTL = 300
+		cmd := &Cmd{
+			Job: &Job{ID: "job1", Kind: KindInterval},
+			JobRule: &JobRule{
+				ID:       "r1",
+				Timer:    "* * * * *",
+				Schedule: mustSchedule(t, "* * * * *"),
+			},
+		}
+
+		lk := cmd.newLock()
+		require.NotNil(t, lk)
+		assert.Equal(t, KindInterval, lk.kind)
+		assert.Equal(t, int64(58), lk.ttl)
+		assert.NotNil(t, lk.done)
+		assert.Equal(t, cmd.Kind, lk.kind)
+	})
+}
+
+func TestJobLimitUnlimit(t *testing.T) {
+	t.Run("disabled parallelism", func(t *testing.T) {
+		job := &Job{}
+
+		assert.False(t, job.limit())
+		job.unlimit()
+	})
+
+	t.Run("limits to parallels and restores count", func(t *testing.T) {
+		job := &Job{ID: "job1", Parallels: 2}
+		job.Init("node1", "host1", "10.0.0.1")
+
+		require.NotNil(t, job.Count)
+		assert.Equal(t, int64(0), *job.Count)
+		assert.Equal(t, "node1", job.runOn)
+		assert.Equal(t, "host1", job.hostname)
+		assert.Equal(t, "10.0.0.1", job.ip)
+
+		assert.False(t, job.limit())
+		assert.Equal(t, int64(1), *job.Count)
+		assert.False(t, job.limit())
+		assert.Equal(t, int64(2), *job.Count)
+
+		job.unlimit()
+		assert.Equal(t, int64(1), *job.Count)
+		job.unlimit()
+		assert.Equal(t, int64(0), *job.Count)
+	})
+}
+
+func TestJobCmdsAndIsRunOn(t *testing.T) {
+	groups := map[string]*Group{
+		"g1": {ID: "g1", NodeIDs: []string{"n1"}},
+		"g2": {ID: "g2", NodeIDs: []string{"n2"}},
+	}
+
+	tests := []struct {
+		name       string
+		nodeID     string
+		groups     map[string]*Group
+		rules      []*JobRule
+		wantRunOn  bool
+		wantRuleID []string
+	}{
+		{
+			name:       "direct node match",
+			nodeID:     "n1",
+			groups:     groups,
+			rules:      []*JobRule{{ID: "r1", NodeIDs: []string{"n1"}}},
+			wantRunOn:  true,
+			wantRuleID: []string{"r1"},
+		},
+		{
+			name:      "direct node mismatch",
+			nodeID:    "n1",
+			groups:    groups,
+			rules:     []*JobRule{{ID: "r1", NodeIDs: []string{"n2"}}},
+			wantRunOn: false,
+		},
+		{
+			name:       "group match",
+			nodeID:     "n1",
+			groups:     groups,
+			rules:      []*JobRule{{ID: "r1", GroupIDs: []string{"g1"}}},
+			wantRunOn:  true,
+			wantRuleID: []string{"r1"},
+		},
+		{
+			name:      "group mismatch",
+			nodeID:    "n1",
+			groups:    groups,
+			rules:     []*JobRule{{ID: "r1", GroupIDs: []string{"g2"}}},
+			wantRunOn: false,
+		},
+		{
+			name:       "direct node match even if group mismatch",
+			nodeID:     "n1",
+			groups:     groups,
+			rules:      []*JobRule{{ID: "r1", NodeIDs: []string{"n1"}, GroupIDs: []string{"g2"}}},
+			wantRunOn:  true,
+			wantRuleID: []string{"r1"},
+		},
+		{
+			name:      "excluded node",
+			nodeID:    "n1",
+			groups:    groups,
+			rules:     []*JobRule{{ID: "r1", NodeIDs: []string{"n1"}, ExcludeNodeIDs: []string{"n1"}}},
+			wantRunOn: false,
+		},
+		{
+			name:   "one rule excluded another rule still matches",
+			nodeID: "n1",
+			groups: groups,
+			rules: []*JobRule{
+				{ID: "r1", NodeIDs: []string{"n1"}, ExcludeNodeIDs: []string{"n1"}},
+				{ID: "r2", NodeIDs: []string{"n1"}},
+			},
+			wantRunOn:  true,
+			wantRuleID: []string{"r2"},
+		},
+		{
+			name:       "exclude other node does not block",
+			nodeID:     "n1",
+			groups:     groups,
+			rules:      []*JobRule{{ID: "r1", NodeIDs: []string{"n1"}, ExcludeNodeIDs: []string{"n2"}}},
+			wantRunOn:  true,
+			wantRuleID: []string{"r1"},
+		},
+		{
+			name:       "multiple groups one matches",
+			nodeID:     "n1",
+			groups:     groups,
+			rules:      []*JobRule{{ID: "r1", GroupIDs: []string{"g2", "g1"}}},
+			wantRunOn:  true,
+			wantRuleID: []string{"r1"},
+		},
+		{
+			name:      "unknown group",
+			nodeID:    "n1",
+			groups:    groups,
+			rules:     []*JobRule{{ID: "r1", GroupIDs: []string{"missing"}}},
+			wantRunOn: false,
+		},
+		{
+			name:       "nil groups with direct node match",
+			nodeID:     "n1",
+			groups:     nil,
+			rules:      []*JobRule{{ID: "r1", NodeIDs: []string{"n1"}}},
+			wantRunOn:  true,
+			wantRuleID: []string{"r1"},
+		},
+		{
+			name:      "no rules",
+			nodeID:    "n1",
+			groups:    groups,
+			rules:     nil,
+			wantRunOn: false,
+		},
+		{
+			name:      "only exclude ids",
+			nodeID:    "n1",
+			groups:    groups,
+			rules:     []*JobRule{{ID: "r1", ExcludeNodeIDs: []string{"n2"}}},
+			wantRunOn: false,
+		},
+		{
+			name:       "node and group both match yields single cmd",
+			nodeID:     "n1",
+			groups:     groups,
+			rules:      []*JobRule{{ID: "r1", NodeIDs: []string{"n1"}, GroupIDs: []string{"g1"}}},
+			wantRunOn:  true,
+			wantRuleID: []string{"r1"},
+		},
+		{
+			name:   "multiple matching rules",
+			nodeID: "n1",
+			groups: groups,
+			rules: []*JobRule{
+				{ID: "r1", NodeIDs: []string{"n1"}},
+				{ID: "r2", GroupIDs: []string{"g1"}},
+				{ID: "r3", GroupIDs: []string{"g2"}},
+			},
+			wantRunOn:  true,
+			wantRuleID: []string{"r1", "r2"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &Job{ID: "job1", Rules: tt.rules}
+
+			cmds := job.Cmds(tt.nodeID, tt.groups)
+			require.NotNil(t, cmds)
+			require.Len(t, cmds, len(tt.wantRuleID))
+			for _, ruleID := range tt.wantRuleID {
+				cmd, ok := cmds[job.ID+ruleID]
+				require.True(t, ok, "missing cmd for rule %s", ruleID)
+				assert.Same(t, job, cmd.Job)
+				require.NotNil(t, cmd.JobRule)
+				assert.Equal(t, ruleID, cmd.JobRule.ID)
+			}
+			assert.Equal(t, tt.wantRunOn, job.IsRunOn(tt.nodeID, tt.groups))
+		})
+	}
+
+	t.Run("paused job has no cmds", func(t *testing.T) {
+		job := &Job{
+			ID:    "job1",
+			Pause: true,
+			Rules: []*JobRule{{ID: "r1", NodeIDs: []string{"n1"}}},
+		}
+
+		cmds := job.Cmds("n1", groups)
+		require.NotNil(t, cmds)
+		assert.Empty(t, cmds)
+	})
+}
+
+func TestJobRuleIncluded(t *testing.T) {
+	groups := map[string]*Group{
+		"g1": {ID: "g1", NodeIDs: []string{"n1"}},
+	}
+
+	tests := []struct {
+		name string
+		rule *JobRule
+		nid  string
+		gs   map[string]*Group
+		want bool
+	}{
+		{
+			name: "direct node match",
+			rule: &JobRule{NodeIDs: []string{"n1"}},
+			nid:  "n1",
+			gs:   groups,
+			want: true,
+		},
+		{
+			name: "group match",
+			rule: &JobRule{GroupIDs: []string{"g1"}},
+			nid:  "n1",
+			gs:   groups,
+			want: true,
+		},
+		{
+			name: "group does not include node",
+			rule: &JobRule{GroupIDs: []string{"g1"}},
+			nid:  "n2",
+			gs:   groups,
+			want: false,
+		},
+		{
+			name: "unknown group",
+			rule: &JobRule{GroupIDs: []string{"missing"}},
+			nid:  "n1",
+			gs:   groups,
+			want: false,
+		},
+		{
+			name: "node mismatch but group match",
+			rule: &JobRule{NodeIDs: []string{"n2"}, GroupIDs: []string{"g1"}},
+			nid:  "n1",
+			gs:   groups,
+			want: true,
+		},
+		{
+			name: "empty rule",
+			rule: &JobRule{},
+			nid:  "n1",
+			gs:   groups,
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.rule.included(tt.nid, tt.gs))
+		})
+	}
+}
+
+func TestJobValid(t *testing.T) {
+	oldSecurity := conf.Config.Security
+	t.Cleanup(func() { conf.Config.Security = oldSecurity })
+
+	t.Run("security disabled accepts valid rule and splits command", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: false}
+		job := &Job{
+			Command: "echo hello",
+			User:    "anyone",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+
+		require.NoError(t, job.Valid())
+		assert.Equal(t, []string{"echo", "hello"}, job.cmd)
+		require.NotNil(t, job.Rules[0].Schedule)
+	})
+
+	t.Run("invalid rule timer", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: false}
+		job := &Job{
+			Command: "echo hello",
+			Rules:   []*JobRule{{ID: "r1", Timer: "invalid"}},
+		}
+
+		err := job.Valid()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid JobRule")
+	})
+
+	t.Run("security users whitelist", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: true, Users: []string{"root"}}
+
+		job := &Job{
+			Command: "/bin/echo hello",
+			User:    "other",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		assert.ErrorIs(t, job.Valid(), ErrSecurityInvalidUser)
+
+		job.User = "root"
+		assert.NoError(t, job.Valid())
+	})
+
+	t.Run("security ext whitelist", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: true, Ext: []string{".sh"}}
+
+		job := &Job{
+			Command: "/bin/echo hello",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		assert.ErrorIs(t, job.Valid(), ErrSecurityInvalidCmd)
+
+		job = &Job{
+			Command: "/opt/run.sh hello",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		assert.NoError(t, job.Valid())
+		assert.Equal(t, []string{"/opt/run.sh", "hello"}, job.cmd)
+	})
+}
+
+func ensureIDGenerator(t *testing.T) {
+	t.Helper()
+	if generator == nil {
+		require.NoError(t, initID())
+	}
+}
+
+func TestJobCheck(t *testing.T) {
+	oldSecurity := conf.Config.Security
+	conf.Config.Security = &conf.Security{Open: false}
+	t.Cleanup(func() { conf.Config.Security = oldSecurity })
+
+	validRule := func() []*JobRule {
+		return []*JobRule{{ID: "r1", Timer: "* * * * * *"}}
+	}
+
+	t.Run("illegal job id", func(t *testing.T) {
+		job := &Job{ID: "bad/id", Name: "name", Command: "echo hi", Rules: validRule()}
+		assert.ErrorIs(t, job.Check(), ErrIllegalJobID)
+
+		job = &Job{ID: `bad\id`, Name: "name", Command: "echo hi", Rules: validRule()}
+		assert.ErrorIs(t, job.Check(), ErrIllegalJobID)
+	})
+
+	t.Run("empty job name", func(t *testing.T) {
+		job := &Job{ID: "job1", Name: "   ", Command: "echo hi", Rules: validRule()}
+		assert.ErrorIs(t, job.Check(), ErrEmptyJobName)
+	})
+
+	t.Run("illegal job group name", func(t *testing.T) {
+		job := &Job{ID: "job1", Name: "name", Group: "bad/group", Command: "echo hi", Rules: validRule()}
+		assert.ErrorIs(t, job.Check(), ErrIllegalJobGroupName)
+	})
+
+	t.Run("empty command", func(t *testing.T) {
+		job := &Job{ID: "job1", Name: "name", Command: "   ", Rules: validRule()}
+		assert.ErrorIs(t, job.Check(), ErrEmptyJobCommand)
+	})
+
+	t.Run("empty rule timer", func(t *testing.T) {
+		job := &Job{
+			ID:      "job1",
+			Name:    "name",
+			Command: "echo hi",
+			Rules:   []*JobRule{{ID: "r1"}},
+		}
+		assert.ErrorIs(t, job.Check(), ErrNilRule)
+	})
+
+	t.Run("invalid rule timer", func(t *testing.T) {
+		job := &Job{
+			ID:      "job1",
+			Name:    "name",
+			Command: "echo hi",
+			Rules:   []*JobRule{{ID: "r1", Timer: "invalid"}},
+		}
+		err := job.Check()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid JobRule")
+	})
+
+	t.Run("normalizes fields and rule ids", func(t *testing.T) {
+		ensureIDGenerator(t)
+
+		existingRule := &JobRule{ID: "r1", Timer: "* * * * * *"}
+		blankIDRule := &JobRule{ID: "   ", Timer: "0 * * * * *"}
+		newIDRule := &JobRule{ID: "NEW-abc", Timer: "* * * * * *"}
+		trimNewIDRule := &JobRule{ID: "  NEWxyz  ", Timer: "* * * * * *"}
+		job := &Job{
+			ID:            "  job1  ",
+			Name:          "  job name  ",
+			Group:         "   ",
+			User:          "  alice  ",
+			Command:       "echo hi",
+			LogExpiration: -5,
+			Rules:         []*JobRule{existingRule, blankIDRule, newIDRule, trimNewIDRule},
+		}
+
+		require.NoError(t, job.Check())
+		assert.Equal(t, "job1", job.ID)
+		assert.Equal(t, "job name", job.Name)
+		assert.Equal(t, DefaultJobGroup, job.Group)
+		assert.Equal(t, "alice", job.User)
+		assert.Equal(t, 0, job.LogExpiration)
+		assert.Equal(t, []string{"echo", "hi"}, job.cmd)
+		assert.Equal(t, "r1", existingRule.ID)
+		for i, rule := range job.Rules {
+			assert.NotEmpty(t, rule.ID, "rule %d id", i)
+			assert.False(t, strings.HasPrefix(rule.ID, "NEW"), "rule %d id should be regenerated", i)
+			assert.NotNil(t, rule.Schedule, "rule %d schedule", i)
+		}
+		assert.NotEqual(t, "NEW-abc", newIDRule.ID)
+		assert.NotEqual(t, "  NEWxyz  ", trimNewIDRule.ID)
+		assert.NotEqual(t, blankIDRule.ID, newIDRule.ID)
+		assert.NotEqual(t, newIDRule.ID, trimNewIDRule.ID)
+	})
+
+	t.Run("keeps custom group and positive log expiration", func(t *testing.T) {
+		job := &Job{
+			ID:            "job1",
+			Name:          "name",
+			Group:         "  custom  ",
+			Command:       "echo hi",
+			LogExpiration: 24,
+			Rules:         validRule(),
+		}
+
+		require.NoError(t, job.Check())
+		assert.Equal(t, "custom", job.Group)
+		assert.Equal(t, 24, job.LogExpiration)
+	})
+}
+
+func TestJobAvg(t *testing.T) {
+	job := &Job{}
+	start := time.Unix(1000, 0)
+
+	job.Avg(start, start.Add(300*time.Millisecond))
+	assert.Equal(t, int64(300), job.AvgTime)
+
+	job.Avg(start, start.Add(500*time.Millisecond))
+	assert.Equal(t, int64(400), job.AvgTime)
+}
+
+func TestJobShortName(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "short ascii", in: "short", want: "short"},
+		{name: "ten ascii", in: "0123456789", want: "0123456789"},
+		{name: "long ascii", in: "0123456789a", want: "0123456789..."},
+		{name: "short unicode", in: "你好世界", want: "你好世界"},
+		{name: "long unicode", in: strings.Repeat("中", 12), want: strings.Repeat("中", 10) + "..."},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &Job{Name: tt.in}
+			assert.Equal(t, tt.want, job.ShortName())
+		})
+	}
+}
+
+func TestGetIDFromKey(t *testing.T) {
+	tests := []struct {
+		key  string
+		want string
+	}{
+		{key: "/cronsun/cmd/group1/job1", want: "job1"},
+		{key: "job1", want: ""},
+		{key: "a/b", want: "b"},
+		{key: "a/b/", want: ""},
+		{key: "/", want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			assert.Equal(t, tt.want, GetIDFromKey(tt.key))
+		})
+	}
+}
+
+func TestIsValidAsKeyPath(t *testing.T) {
+	assert.True(t, IsValidAsKeyPath("job1"))
+	assert.True(t, IsValidAsKeyPath("job-1.name"))
+	assert.False(t, IsValidAsKeyPath("job/1"))
+	assert.False(t, IsValidAsKeyPath(`job\1`))
+}
+
+func TestGroupIncluded(t *testing.T) {
+	group := &Group{ID: "g1", NodeIDs: []string{"n1", "n2"}}
+	assert.True(t, group.Included("n1"))
+	assert.True(t, group.Included("n2"))
+	assert.False(t, group.Included("n3"))
+
+	empty := &Group{ID: "g2"}
+	assert.False(t, empty.Included("n1"))
+}
+
+func TestGroupCheck(t *testing.T) {
+	group := &Group{ID: "  g1  ", Name: "  group  "}
+	require.NoError(t, group.Check())
+	assert.Equal(t, "g1", group.ID)
+	assert.Equal(t, "group", group.Name)
+
+	group = &Group{ID: "g1", Name: "   "}
+	assert.ErrorIs(t, group.Check(), ErrEmptyNodeGroupName)
+
+	group = &Group{ID: "g/1", Name: "group"}
+	assert.ErrorIs(t, group.Check(), ErrIllegalNodeGroupID)
+}
+
+func TestNodeCmd(t *testing.T) {
+	assert.Equal(t, "unknown", NodeCmdUnknown.String())
+	assert.Equal(t, "unknown", NodeCmd(-1).String())
+	assert.Equal(t, "unknown", NodeCmdMax.String())
+	assert.Equal(t, "rmold", NodeCmdRmOld.String())
+	assert.Equal(t, "sync", NodeCmdSync.String())
+
+	cmd, err := ToNodeCmd("rmold")
+	require.NoError(t, err)
+	assert.Equal(t, NodeCmdRmOld, cmd)
+
+	cmd, err = ToNodeCmd("sync")
+	require.NoError(t, err)
+	assert.Equal(t, NodeCmdSync, cmd)
+
+	cmd, err = ToNodeCmd("unknown")
+	assert.ErrorIs(t, err, ErrInvalidNodeCmd)
+	assert.Equal(t, NodeCmdUnknown, cmd)
+
+	cmd, err = ToNodeCmd("missing")
+	assert.ErrorIs(t, err, ErrInvalidNodeCmd)
+	assert.Equal(t, NodeCmdUnknown, cmd)
+}
+
+func TestGetProcFromKey(t *testing.T) {
+	proc, err := GetProcFromKey("/cronsun/proc/node1/group1/job1/1234")
+	require.NoError(t, err)
+	assert.Equal(t, "node1", proc.NodeID)
+	assert.Equal(t, "group1", proc.Group)
+	assert.Equal(t, "job1", proc.JobID)
+	assert.Equal(t, "1234", proc.ID)
+
+	proc, err = GetProcFromKey("/a/b/c/d/e")
+	require.NoError(t, err)
+	assert.Equal(t, "b", proc.NodeID)
+	assert.Equal(t, "c", proc.Group)
+	assert.Equal(t, "d", proc.JobID)
+	assert.Equal(t, "e", proc.ID)
+
+	_, err = GetProcFromKey("/a/b/c")
+	require.Error(t, err)
+}
