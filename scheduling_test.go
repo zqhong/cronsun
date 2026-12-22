@@ -1,6 +1,8 @@
 package cronsun
 
 import (
+	"os/user"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -350,6 +352,93 @@ func TestCmdLockTTL(t *testing.T) {
 			kind:    KindInterval,
 			lockTTL: 300,
 			want:    8,
+		},
+		{
+			name:    "common hourly capped by LockTTL after subtracting avg time",
+			timer:   "@hourly",
+			kind:    KindCommon,
+			avgTime: 5000,
+			lockTTL: 300,
+			want:    300,
+		},
+		{
+			name:    "alone hourly capped by LockTTL after subtracting avg time",
+			timer:   "@hourly",
+			kind:    KindAlone,
+			avgTime: 5000,
+			lockTTL: 300,
+			want:    300,
+		},
+		{
+			name:    "interval hourly capped by LockTTL",
+			timer:   "@hourly",
+			kind:    KindInterval,
+			lockTTL: 300,
+			want:    300,
+		},
+		{
+			name:    "common hourly subtracts avg time below LockTTL",
+			timer:   "@hourly",
+			kind:    KindCommon,
+			avgTime: 3500000,
+			lockTTL: 300,
+			want:    100,
+		},
+		{
+			name:    "alone hourly subtracts avg time below LockTTL",
+			timer:   "@hourly",
+			kind:    KindAlone,
+			avgTime: 3500000,
+			lockTTL: 300,
+			want:    100,
+		},
+		{
+			name:    "common hourly avg time longer than period capped by LockTTL",
+			timer:   "@hourly",
+			kind:    KindCommon,
+			avgTime: 4000000,
+			lockTTL: 300,
+			want:    300,
+		},
+		{
+			name:    "common exact second avg time is not rounded up",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 1000,
+			lockTTL: 300,
+			want:    59,
+		},
+		{
+			name:    "common one millisecond avg time rounds up",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 1,
+			lockTTL: 300,
+			want:    59,
+		},
+		{
+			name:    "common 999ms avg time rounds up",
+			timer:   "* * * * *",
+			kind:    KindCommon,
+			avgTime: 999,
+			lockTTL: 300,
+			want:    59,
+		},
+		{
+			name:    "alone partial avg time rounded up",
+			timer:   "* * * * *",
+			kind:    KindAlone,
+			avgTime: 5500,
+			lockTTL: 300,
+			want:    54,
+		},
+		{
+			name:    "alone avg time equal to period falls back to minimum",
+			timer:   "* * * * *",
+			kind:    KindAlone,
+			avgTime: 60000,
+			lockTTL: 300,
+			want:    2,
 		},
 	}
 
@@ -1171,6 +1260,108 @@ func TestNodeCmd(t *testing.T) {
 	cmd, err = ToNodeCmd("missing")
 	assert.ErrorIs(t, err, ErrInvalidNodeCmd)
 	assert.Equal(t, NodeCmdUnknown, cmd)
+}
+
+func TestLockerUnlock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind int
+	}{
+		{name: "common returns without touching locker", kind: KindCommon},
+		{name: "interval returns without touching locker", kind: KindInterval},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := make(chan struct{})
+			timer := time.NewTimer(time.Hour)
+			t.Cleanup(func() { timer.Stop() })
+			lk := &locker{kind: tc.kind, done: done, timer: timer}
+
+			lk.unlock()
+
+			select {
+			case <-done:
+				t.Fatal("unlock should not close done channel for non-alone locker")
+			default:
+			}
+			assert.True(t, timer.Stop(), "unlock should not stop timer for non-alone locker")
+		})
+	}
+}
+
+func TestJobCreateCmdAttr(t *testing.T) {
+	oldUID := _Uid
+	t.Cleanup(func() { _Uid = oldUID })
+
+	t.Run("empty user returns default attr", func(t *testing.T) {
+		attr, err := (&Job{}).CreateCmdAttr()
+		require.NoError(t, err)
+		require.NotNil(t, attr)
+		assert.True(t, attr.Setpgid)
+		assert.Nil(t, attr.Credential)
+	})
+
+	t.Run("unknown user returns lookup error", func(t *testing.T) {
+		attr, err := (&Job{User: "cronsun-test-no-such-user-9f3a2b"}).CreateCmdAttr()
+		require.Error(t, err)
+		var unknownErr user.UnknownUserError
+		require.ErrorAs(t, err, &unknownErr)
+		assert.Nil(t, attr)
+	})
+
+	current, curErr := user.Current()
+
+	t.Run("valid user sets credential when uid differs", func(t *testing.T) {
+		if curErr != nil {
+			t.Skipf("cannot get current user: %v", curErr)
+		}
+		wantUID, err := strconv.Atoi(current.Uid)
+		require.NoError(t, err)
+		wantGID, err := strconv.Atoi(current.Gid)
+		require.NoError(t, err)
+
+		_Uid = wantUID + 1
+
+		attr, err := (&Job{User: current.Username}).CreateCmdAttr()
+		require.NoError(t, err)
+		require.NotNil(t, attr)
+		assert.True(t, attr.Setpgid)
+		require.NotNil(t, attr.Credential)
+		assert.Equal(t, uint32(wantUID), attr.Credential.Uid)
+		assert.Equal(t, uint32(wantGID), attr.Credential.Gid)
+	})
+
+	t.Run("current process user leaves credential empty", func(t *testing.T) {
+		if curErr != nil {
+			t.Skipf("cannot get current user: %v", curErr)
+		}
+		wantUID, err := strconv.Atoi(current.Uid)
+		require.NoError(t, err)
+
+		_Uid = wantUID
+
+		attr, err := (&Job{User: current.Username}).CreateCmdAttr()
+		require.NoError(t, err)
+		require.NotNil(t, attr)
+		assert.True(t, attr.Setpgid)
+		assert.Nil(t, attr.Credential)
+	})
+}
+
+func TestKeys(t *testing.T) {
+	oldCmd, oldGroup := conf.Config.Cmd, conf.Config.Group
+	t.Cleanup(func() {
+		conf.Config.Cmd, conf.Config.Group = oldCmd, oldGroup
+	})
+	conf.Config.Cmd = "/cronsun/cmd/"
+	conf.Config.Group = "/cronsun/group/"
+
+	job := &Job{ID: "job1", Group: "g1"}
+	assert.Equal(t, "/cronsun/cmd/g1/job1", job.Key())
+	assert.Equal(t, "/cronsun/cmd/g1/job1", JobKey("g1", "job1"))
+
+	group := &Group{ID: "g1"}
+	assert.Equal(t, "/cronsun/group/g1", group.Key())
+	assert.Equal(t, "/cronsun/group/g1", GroupKey("g1"))
 }
 
 func TestGetProcFromKey(t *testing.T) {
