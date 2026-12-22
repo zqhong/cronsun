@@ -82,6 +82,17 @@ func TestJobRuleValid(t *testing.T) {
 		require.NoError(t, rule.Valid())
 		assert.NotNil(t, rule.Schedule)
 	})
+
+	t.Run("every descriptor", func(t *testing.T) {
+		rule := &JobRule{Timer: "@every 1h"}
+
+		require.NoError(t, rule.Valid())
+		require.NotNil(t, rule.Schedule)
+		now := time.Now()
+		next := rule.Schedule.Next(now)
+		assert.True(t, next.After(now))
+		assert.LessOrEqual(t, next.Sub(now), time.Hour)
+	})
 }
 
 func TestJobGetNextRunTime(t *testing.T) {
@@ -131,6 +142,18 @@ func TestJobGetNextRunTime(t *testing.T) {
 		require.False(t, next.IsZero())
 		assert.True(t, next.After(before))
 		assert.False(t, next.After(after.Add(time.Hour)))
+	})
+
+	t.Run("every descriptor rule", func(t *testing.T) {
+		before := time.Now()
+		job := &Job{Rules: []*JobRule{{ID: "r1", Timer: "@every 1h"}}}
+
+		next := job.GetNextRunTime()
+		after := time.Now()
+		require.False(t, next.IsZero())
+		assert.True(t, next.After(after))
+		assert.LessOrEqual(t, next.Sub(before), time.Hour)
+		assert.Greater(t, next.Sub(after), 59*time.Minute)
 	})
 
 	t.Run("single every-second rule", func(t *testing.T) {
@@ -710,6 +733,73 @@ func TestJobValid(t *testing.T) {
 		}
 		assert.NoError(t, job.Valid())
 	})
+
+	t.Run("security open with empty users allows any user but checks ext", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: true, Ext: []string{".sh"}}
+
+		job := &Job{
+			Command: "/bin/echo hello",
+			User:    "anyone",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		assert.ErrorIs(t, job.Valid(), ErrSecurityInvalidCmd)
+
+		job = &Job{
+			Command: "/opt/task.sh hello",
+			User:    "anyone",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		assert.NoError(t, job.Valid())
+	})
+
+	t.Run("security open with empty ext allows any command but checks users", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: true, Users: []string{"root"}}
+
+		job := &Job{
+			Command: "/bin/echo hello",
+			User:    "other",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		assert.ErrorIs(t, job.Valid(), ErrSecurityInvalidUser)
+
+		job = &Job{
+			Command: "/bin/echo hello",
+			User:    "root",
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		assert.NoError(t, job.Valid())
+	})
+
+	t.Run("reuses pre-split command instead of splitting again", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: true, Ext: []string{".sh"}}
+
+		job := &Job{
+			Command: "/bin/echo ignored",
+			cmd:     []string{"/opt/preset.sh", "arg"},
+			Rules:   []*JobRule{{ID: "r1", Timer: "* * * * * *"}},
+		}
+		require.NoError(t, job.Valid())
+		assert.Equal(t, []string{"/opt/preset.sh", "arg"}, job.cmd)
+	})
+
+	t.Run("later invalid rule returns error", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: false}
+
+		first := &JobRule{ID: "r1", Timer: "* * * * * *"}
+		second := &JobRule{ID: "r2", Timer: "invalid"}
+		third := &JobRule{ID: "r3", Timer: "@hourly"}
+		job := &Job{
+			Command: "echo hello",
+			Rules:   []*JobRule{first, second, third},
+		}
+
+		err := job.Valid()
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid JobRule")
+		assert.NotNil(t, first.Schedule)
+		assert.Nil(t, second.Schedule)
+		assert.Nil(t, third.Schedule)
+	})
 }
 
 func ensureIDGenerator(t *testing.T) {
@@ -822,6 +912,170 @@ func TestJobCheck(t *testing.T) {
 		require.NoError(t, job.Check())
 		assert.Equal(t, "custom", job.Group)
 		assert.Equal(t, 24, job.LogExpiration)
+	})
+
+	t.Run("empty job id is allowed for new job", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: false}
+		job := &Job{ID: "   ", Name: "name", Command: "echo hi", Rules: validRule()}
+
+		require.NoError(t, job.Check())
+		assert.Empty(t, job.ID)
+	})
+
+	t.Run("job group with backslash is illegal", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: false}
+		job := &Job{ID: "job1", Name: "name", Group: `bad\group`, Command: "echo hi", Rules: validRule()}
+		assert.ErrorIs(t, job.Check(), ErrIllegalJobGroupName)
+	})
+
+	t.Run("empty rules slice is allowed", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: false}
+		job := &Job{ID: "job1", Name: "name", Command: "echo hi", Rules: []*JobRule{}}
+
+		require.NoError(t, job.Check())
+		assert.Equal(t, []string{"echo", "hi"}, job.cmd)
+	})
+
+	t.Run("nil rules is allowed", func(t *testing.T) {
+		conf.Config.Security = &conf.Security{Open: false}
+		job := &Job{ID: "job1", Name: "name", Command: "echo hi"}
+
+		require.NoError(t, job.Check())
+		assert.Equal(t, []string{"echo", "hi"}, job.cmd)
+	})
+
+	t.Run("security open errors propagate", func(t *testing.T) {
+		old := conf.Config.Security
+		conf.Config.Security = &conf.Security{Open: true, Users: []string{"root"}, Ext: []string{".sh"}}
+		t.Cleanup(func() { conf.Config.Security = old })
+
+		job := &Job{ID: "job1", Name: "name", Command: "/bin/echo hi", User: "other", Rules: validRule()}
+		assert.ErrorIs(t, job.Check(), ErrSecurityInvalidUser)
+
+		job = &Job{ID: "job1", Name: "name", Command: "/bin/echo hi", User: "root", Rules: validRule()}
+		assert.ErrorIs(t, job.Check(), ErrSecurityInvalidCmd)
+
+		job = &Job{ID: "job1", Name: "name", Command: "/opt/task.sh hi", User: "root", Rules: validRule()}
+		require.NoError(t, job.Check())
+	})
+}
+
+func TestJobAlone(t *testing.T) {
+	tests := []struct {
+		name      string
+		kind      int
+		parallels int64
+		want      int64
+	}{
+		{name: "common keeps parallels", kind: KindCommon, parallels: 3, want: 3},
+		{name: "alone forces parallels to one", kind: KindAlone, parallels: 3, want: 1},
+		{name: "alone sets zero parallels to one", kind: KindAlone, parallels: 0, want: 1},
+		{name: "interval keeps parallels", kind: KindInterval, parallels: 3, want: 3},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			job := &Job{Kind: tt.kind, Parallels: tt.parallels}
+			job.alone()
+			assert.Equal(t, tt.want, job.Parallels)
+		})
+	}
+}
+
+func TestGetJobFromKv(t *testing.T) {
+	oldSecurity := conf.Config.Security
+	t.Cleanup(func() { conf.Config.Security = oldSecurity })
+	conf.Config.Security = &conf.Security{Open: false}
+
+	t.Run("valid alone job", func(t *testing.T) {
+		value := []byte(`{
+			"id": "job1",
+			"name": "job",
+			"group": "g1",
+			"cmd": "echo hello",
+			"kind": 1,
+			"parallels": 3,
+			"rules": [{"id": "r1", "timer": "* * * * * *"}]
+		}`)
+
+		job, err := GetJobFromKv([]byte("/cronsun/cmd/g1/job1"), value)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		assert.Equal(t, "job1", job.ID)
+		assert.Equal(t, "echo hello", job.Command)
+		assert.Equal(t, KindAlone, job.Kind)
+		assert.Equal(t, int64(1), job.Parallels)
+		assert.Equal(t, []string{"echo", "hello"}, job.cmd)
+		require.Len(t, job.Rules, 1)
+		assert.NotNil(t, job.Rules[0].Schedule)
+	})
+
+	t.Run("valid non-alone job keeps parallels", func(t *testing.T) {
+		value := []byte(`{
+			"id": "job2",
+			"cmd": "echo hi",
+			"kind": 2,
+			"parallels": 5,
+			"rules": [{"id": "r1", "timer": "@hourly"}]
+		}`)
+
+		job, err := GetJobFromKv([]byte("key2"), value)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		assert.Equal(t, KindInterval, job.Kind)
+		assert.Equal(t, int64(5), job.Parallels)
+		assert.Equal(t, []string{"echo", "hi"}, job.cmd)
+	})
+
+	t.Run("invalid json wraps key", func(t *testing.T) {
+		job, err := GetJobFromKv([]byte("/cronsun/cmd/g1/job1"), []byte(`{"id":`))
+		require.Error(t, err)
+		assert.NotNil(t, job)
+		assert.Contains(t, err.Error(), "job[/cronsun/cmd/g1/job1] umarshal err")
+		assert.Empty(t, job.ID)
+	})
+
+	t.Run("invalid rule timer returns error", func(t *testing.T) {
+		value := []byte(`{"id":"job1","cmd":"echo hi","rules":[{"id":"r1","timer":"* * * *"}]}`)
+
+		job, err := GetJobFromKv([]byte("/cronsun/cmd/g1/job1"), value)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "invalid JobRule")
+		require.NotNil(t, job)
+		require.Len(t, job.Rules, 1)
+		assert.Nil(t, job.Rules[0].Schedule)
+	})
+
+	t.Run("empty rule timer returns ErrNilRule", func(t *testing.T) {
+		value := []byte(`{"id":"job1","cmd":"echo hi","rules":[{"id":"r1"}]}`)
+
+		job, err := GetJobFromKv([]byte("key"), value)
+		require.ErrorIs(t, err, ErrNilRule)
+		require.NotNil(t, job)
+		require.Len(t, job.Rules, 1)
+		assert.Nil(t, job.Rules[0].Schedule)
+	})
+}
+
+func TestGetGroupFromKv(t *testing.T) {
+	t.Run("valid group", func(t *testing.T) {
+		g, err := GetGroupFromKv(
+			[]byte("/cronsun/group/g1"),
+			[]byte(`{"id":"g1","name":"group1","nids":["n1","n2"]}`),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, g)
+		assert.Equal(t, "g1", g.ID)
+		assert.Equal(t, "group1", g.Name)
+		assert.Equal(t, []string{"n1", "n2"}, g.NodeIDs)
+	})
+
+	t.Run("invalid json wraps key", func(t *testing.T) {
+		g, err := GetGroupFromKv([]byte("/cronsun/group/g1"), []byte(`{"id":`))
+		require.Error(t, err)
+		assert.NotNil(t, g)
+		assert.Contains(t, err.Error(), "group[/cronsun/group/g1] umarshal err")
+		assert.Empty(t, g.ID)
 	})
 }
 
