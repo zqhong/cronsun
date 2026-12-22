@@ -2,11 +2,11 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/gob"
 	"errors"
 	"net/http"
-
-	client "go.etcd.io/etcd/client/v3"
+	"time"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
@@ -33,9 +33,8 @@ type SessionManager interface {
 }
 
 type storeData struct {
-	leaseID client.LeaseID
-	Email   string
-	Data    map[any]any
+	Email string
+	Data  map[any]any
 }
 
 type Session struct {
@@ -56,19 +55,20 @@ func (s *Session) Store() error {
 	return err
 }
 
-type EtcdStore struct {
-	client *cronsun.Client
-	conf   conf.SessionConfig
+// Manager 基于 SessionStore 实现会话的读取、保存与过期。
+type StoreManager struct {
+	store cronsun.SessionStore
+	conf  conf.SessionConfig
 }
 
-func NewEtcdStore(cli *cronsun.Client, cfg conf.SessionConfig) *EtcdStore {
-	return &EtcdStore{
-		client: cli,
-		conf:   cfg,
+func NewManager(store cronsun.SessionStore, cfg conf.SessionConfig) *StoreManager {
+	return &StoreManager{
+		store: store,
+		conf:  cfg,
 	}
 }
 
-func (s *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Session, err error) {
+func (s *StoreManager) Get(w http.ResponseWriter, r *http.Request) (sess *Session, err error) {
 	c, err := r.Cookie(s.conf.CookieName)
 	if err != nil && !errors.Is(err, http.ErrNoCookie) {
 		log.Infof("get cookie err: %s", err.Error())
@@ -99,57 +99,59 @@ func (s *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Session, 
 	}
 
 	sess.key = c.Value
-	resp, err := s.client.Get(s.storeKey(c.Value))
+	if s.store == nil {
+		return sess, cronsun.ErrNotInitialized
+	}
+
+	data, err := s.store.Get(context.Background(), s.storeKey(c.Value))
 	if err != nil {
-		return
+		if errors.Is(err, cronsun.ErrNotFound) {
+			return sess, nil
+		}
+		return nil, err
 	}
 
-	if len(resp.Kvs) == 0 {
-		return sess, nil
+	dec := gob.NewDecoder(bytes.NewBuffer(data))
+	if err := dec.Decode(&sess.storeData); err != nil {
+		return nil, err
 	}
-
-	buffer := bytes.NewBuffer(resp.Kvs[0].Value)
-	dec := gob.NewDecoder(buffer) //nolint:gosec // 会话数据来自内部 etcd，非外部不可信输入
-	err = dec.Decode(&sess.storeData)
-	return
+	return sess, nil
 }
 
-func (s *EtcdStore) Store(sess *Session) (err error) {
+func (s *StoreManager) Store(sess *Session) (err error) {
+	if s.store == nil {
+		return cronsun.ErrNotInitialized
+	}
+
 	buffer := bytes.NewBuffer(nil)
 	enc := gob.NewEncoder(buffer)
-	err = enc.Encode(sess.storeData)
+	err = enc.Encode(&sess.storeData)
 	if err != nil {
 		return
 	}
 
-	if sess.leaseID == 0 {
-		lresp, err := s.client.Grant(int64(s.conf.Expiration))
-		if err != nil {
-			return errors.New("etcd create new lease faild: " + err.Error()) // err
-		}
-		sess.leaseID = lresp.ID
-	}
-
-	_, err = s.client.Put(s.storeKey(sess.key), buffer.String(), client.WithLease(sess.leaseID))
-	_, _ = s.client.KeepAliveOnce(sess.leaseID)
-	return
+	ttl := time.Duration(s.conf.Expiration) * time.Second
+	return s.store.Put(context.Background(), s.storeKey(sess.key), buffer.Bytes(), ttl)
 }
 
-func (s *EtcdStore) Destroy(w http.ResponseWriter, r *http.Request) {
+func (s *StoreManager) Destroy(w http.ResponseWriter, r *http.Request) {
 	c, err := r.Cookie(s.conf.CookieName)
 	if err != nil || c == nil {
 		return
 	}
+	//nolint:contextcheck // CleanSeesionData 为 SessionManager 既有接口，内部使用 Background context
 	s.CleanSeesionData(c.Value)
 }
 
-func (s *EtcdStore) CleanSeesionData(id string) {
-	_, err := s.client.Delete(s.storeKey(id))
-	if err != nil {
-		log.Errorf("Failed to remove session [%s] from etcd: %s", s.storeKey(id), err.Error())
+func (s *StoreManager) CleanSeesionData(id string) {
+	if s.store == nil {
+		return
+	}
+	if err := s.store.Delete(context.Background(), s.storeKey(id)); err != nil {
+		log.Errorf("Failed to remove session [%s] from store: %s", s.storeKey(id), err.Error())
 	}
 }
 
-func (s *EtcdStore) storeKey(key string) string {
+func (s *StoreManager) storeKey(key string) string {
 	return s.conf.StorePrefixPath + key
 }

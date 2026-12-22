@@ -1,12 +1,10 @@
 package web
 
 import (
+	"context"
 	"time"
 
-	v3 "go.etcd.io/etcd/client/v3"
-
 	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/conf"
 )
 
 type Info struct{}
@@ -50,9 +48,11 @@ func (inf *Info) Overview(ctx *Context) {
 	}
 
 	overview.JobExecutedDaily = list
-	gresp, err := cronsun.DefalutClient.Get(conf.Config.Cmd, v3.WithPrefix(), v3.WithCountOnly())
-	if err == nil {
-		overview.TotalJobs = gresp.Count
+	repo := cronsun.DefaultRepository()
+	if repo != nil && repo.Jobs != nil {
+		if total, err := repo.Jobs.Count(context.Background()); err == nil {
+			overview.TotalJobs = total
+		}
 	}
 
 	outJSON(ctx.W, overview)

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,10 +10,8 @@ import (
 	"strings"
 
 	"github.com/gorilla/mux"
-	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
 )
 
@@ -37,7 +36,7 @@ func (j *Job) GetJob(ctx *Context) {
 
 func (j *Job) DeleteJob(ctx *Context) {
 	vars := mux.Vars(ctx.R)
-	_, err := cronsun.DeleteJob(vars["group"], vars["id"])
+	err := cronsun.DeleteJob(vars["group"], vars["id"])
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
@@ -67,23 +66,23 @@ func (j *Job) ChangeJobStatus(ctx *Context) {
 }
 
 func (j *Job) updateJobStatus(group, id string, isPause bool) (*cronsun.Job, error) {
-	originJob, rev, err := cronsun.GetJobAndRev(group, id)
+	repo := cronsun.DefaultRepository()
+	if repo == nil || repo.Jobs == nil {
+		return nil, cronsun.ErrNotInitialized
+	}
+
+	originJob, err := repo.Jobs.Get(context.Background(), group, id)
 	if err != nil {
 		return nil, err
 	}
 
 	if originJob.Pause == isPause {
-		return nil, err
+		return originJob, nil
 	}
 
+	rev := originJob.Version
 	originJob.Pause = isPause
-	b, err := json.Marshal(originJob)
-	if err != nil {
-		return nil, err
-	}
-
-	_, err = cronsun.DefalutClient.PutWithModRev(originJob.Key(), string(b), rev)
-	if err != nil {
+	if err := repo.Jobs.Update(context.Background(), originJob, rev); err != nil {
 		return nil, err
 	}
 
@@ -148,35 +147,33 @@ func (j *Job) UpdateJob(ctx *Context) {
 		return
 	}
 
-	var deleteOldKey string
+	repo := cronsun.DefaultRepository()
+	if repo == nil || repo.Jobs == nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
+		return
+	}
+
+	isCreate := job.ID == ""
 	successCode := http.StatusOK
-	if job.ID == "" {
+	if isCreate {
 		successCode = http.StatusCreated
 		job.ID = cronsun.NextID()
 	} else {
 		job.OldGroup = strings.TrimSpace(job.OldGroup)
 		if job.OldGroup != job.Group {
-			deleteOldKey = cronsun.JobKey(job.OldGroup, job.ID)
+			if err = repo.Jobs.Delete(context.Background(), job.OldGroup, job.ID); err != nil {
+				log.Errorf("failed to remove old job[%s/%s], err: %s.", job.OldGroup, job.ID, err.Error())
+				outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+				return
+			}
 		}
 	}
 
-	b, err := json.Marshal(job)
-	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
-		return
+	if !isCreate && job.OldGroup == job.Group && job.Version > 0 {
+		err = repo.Jobs.Update(context.Background(), job.Job, job.Version)
+	} else {
+		err = repo.Jobs.Put(context.Background(), job.Job)
 	}
-
-	// remove old key
-	// it should be before the put method
-	if deleteOldKey != "" {
-		if _, err = cronsun.DefalutClient.Delete(deleteOldKey); err != nil {
-			log.Errorf("failed to remove old job key[%s], err: %s.", deleteOldKey, err.Error())
-			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
-			return
-		}
-	}
-
-	_, err = cronsun.DefalutClient.Put(job.Key(), string(b))
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
@@ -186,25 +183,20 @@ func (j *Job) UpdateJob(ctx *Context) {
 }
 
 func (j *Job) GetGroups(ctx *Context) {
-	resp, err := cronsun.DefalutClient.Get(conf.Config.Cmd, clientv3.WithPrefix(), clientv3.WithKeysOnly())
+	repo := cronsun.DefaultRepository()
+	if repo == nil || repo.Jobs == nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
+		return
+	}
+
+	groupList, err := repo.Jobs.ListGroups(context.Background())
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
-
-	cmdKeyLen := len(conf.Config.Cmd)
-	groupMap := make(map[string]bool, 8)
-
-	for i := range resp.Kvs {
-		ss := strings.Split(string(resp.Kvs[i].Key)[cmdKeyLen:], "/")
-		groupMap[ss[0]] = true
+	if groupList == nil {
+		groupList = []string{}
 	}
-
-	groupList := make([]string, 0, len(groupMap))
-	for k := range groupMap {
-		groupList = append(groupList, k)
-	}
-
 	sort.Strings(groupList)
 	outJSON(ctx.W, groupList)
 }
@@ -212,10 +204,6 @@ func (j *Job) GetGroups(ctx *Context) {
 func (j *Job) GetList(ctx *Context) {
 	group := getStringVal("group", ctx.R)
 	node := getStringVal("node", ctx.R)
-	prefix := conf.Config.Cmd
-	if group != "" {
-		prefix += group
-	}
 
 	type jobStatus struct {
 		*cronsun.Job
@@ -223,7 +211,13 @@ func (j *Job) GetList(ctx *Context) {
 		NextRunTime  string                `json:"nextRunTime"`
 	}
 
-	resp, err := cronsun.DefalutClient.Get(prefix, clientv3.WithPrefix(), clientv3.WithSort(clientv3.SortByKey, clientv3.SortAscend))
+	repo := cronsun.DefaultRepository()
+	if repo == nil || repo.Jobs == nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
+		return
+	}
+
+	jobs, err := repo.Jobs.List(context.Background(), group)
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
@@ -242,20 +236,13 @@ func (j *Job) GetList(ctx *Context) {
 		}
 	}
 
-	var jobIDs []string
-	jobList := make([]*jobStatus, 0, resp.Count)
-	for i := range resp.Kvs {
-		job := cronsun.Job{}
-		err = json.Unmarshal(resp.Kvs[i].Value, &job)
-		if err != nil {
-			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
-			return
-		}
-
+	jobList := make([]*jobStatus, 0, len(jobs))
+	jobIDs := make([]string, 0, len(jobs))
+	for _, job := range jobs {
 		if node != "" && !job.IsRunOn(node, nodeGroupMap) {
 			continue
 		}
-		jobList = append(jobList, &jobStatus{Job: &job})
+		jobList = append(jobList, &jobStatus{Job: job})
 		jobIDs = append(jobIDs, job.ID)
 	}
 
@@ -340,32 +327,24 @@ func (j *Job) GetExecutingJob(ctx *Context) {
 		JobIDs:  getStringArrayFromQuery("jobs", ctx.R),
 	}
 
-	gresp, err := cronsun.DefalutClient.Get(conf.Config.Proc, clientv3.WithPrefix())
+	coord := cronsun.DefaultCoordinator()
+	if coord == nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
+		return
+	}
+
+	procs, err := coord.ListProcs(context.Background(), "")
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	list := make([]*processInfo, 0, 8)
-	for i := range gresp.Kvs {
-		proc, err := cronsun.GetProcFromKey(string(gresp.Kvs[i].Key))
-		if err != nil {
-			log.Errorf("Failed to unmarshal Proc from key: %s", err.Error())
-			continue
-		}
-
+	list := make([]*processInfo, 0, len(procs))
+	for _, proc := range procs {
 		if !opt.Match(proc) {
 			continue
 		}
 
-		val := string(gresp.Kvs[i].Value)
-		pv := &cronsun.ProcessVal{}
-		err = json.Unmarshal([]byte(val), pv)
-		if err != nil {
-			log.Errorf("Failed to unmarshal ProcessVal from val: %s", err.Error())
-			continue
-		}
-		proc.ProcessVal = *pv
 		procInfo := &processInfo{
 			Process: proc,
 		}
@@ -395,39 +374,28 @@ func (j *Job) KillExecutingJob(ctx *Context) {
 		return
 	}
 
-	procKey := proc.Key()
-	resp, err := cronsun.DefalutClient.Get(procKey)
-	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+	coord := cronsun.DefaultCoordinator()
+	if coord == nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
 		return
 	}
 
-	if len(resp.Kvs) < 1 {
-		outJSONWithCode(ctx.W, http.StatusNotFound, "Porcess not found")
-		return
-	}
-
-	procVal := &cronsun.ProcessVal{}
-	err = json.Unmarshal(resp.Kvs[0].Value, &procVal)
+	got, err := coord.GetProc(context.Background(), proc)
 	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		if errors.Is(err, cronsun.ErrNotFound) {
+			outJSONWithCode(ctx.W, http.StatusNotFound, "Porcess not found")
+		} else {
+			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
-	if procVal.Killed {
+	if got.Killed {
 		outJSONWithCode(ctx.W, http.StatusOK, "Killing process")
 		return
 	}
 
-	procVal.Killed = true
-	proc.ProcessVal = *procVal
-	str, err := proc.Val()
-	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	_, err = cronsun.DefalutClient.Put(procKey, str)
-	if err != nil {
+	got.Killed = true
+	if err = coord.PutProc(context.Background(), got, nil); err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}

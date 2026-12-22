@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -13,10 +15,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	clientv3 "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/conf"
+)
+
+const (
+	backupKindJob   = "job"
+	backupKindGroup = "node_group"
 )
 
 var (
@@ -55,17 +60,25 @@ var BackupCmd = &cobra.Command{
 			}
 		}
 
-		waitForStore := [][]string{
-			// [file name in  ZIP archive, key prefix in etcd]
-			{"job", conf.Config.Cmd},
-			{"node_group", conf.Config.Group},
+		repo := cronsun.DefaultRepository()
+		if repo == nil || repo.Jobs == nil || repo.Groups == nil {
+			ea.Exitf("backup failed: %s", cronsun.ErrNotInitialized.Error())
 		}
+
 		zw := zip.NewWriter(f)
 
-		for i := range waitForStore {
-			zf, err := zw.Create(waitForStore[i][0])
+		for _, target := range []struct {
+			name    string
+			entries func() ([]backupEntry, error)
+		}{
+			{name: backupKindJob, entries: func() ([]backupEntry, error) { return collectJobEntries(repo) }},
+			{name: backupKindGroup, entries: func() ([]backupEntry, error) { return collectGroupEntries(repo) }},
+		} {
+			zf, err := zw.Create(target.name)
 			ea.ExitOnErr(err)
-			ea.ExitOnErr(storeKvs(zf, waitForStore[i][1]))
+			entries, err := target.entries()
+			ea.ExitOnErr(err)
+			ea.ExitOnErr(storeEntries(zf, entries))
 		}
 
 		ea.ExitOnErr(zw.Close())
@@ -108,38 +121,79 @@ func (ea *ExitAction) Exitf(format string, v ...any) {
 
 var sizeBuf = make([]byte, 2+4) // key length(uint16) + value length(uint32)
 
-func storeKvs(w io.Writer, keyPrefix string) error {
-	gresp, err := cronsun.DefalutClient.Get(keyPrefix, clientv3.WithPrefix())
+type backupEntry struct {
+	key   []byte
+	value []byte
+}
+
+func collectJobEntries(repo *cronsun.Repository) ([]backupEntry, error) {
+	jobs, err := repo.Jobs.List(context.Background(), "")
 	if err != nil {
-		return fmt.Errorf("failed to fetch %s from etcd: %w", keyPrefix, err)
+		return nil, fmt.Errorf("failed to fetch jobs: %w", err)
 	}
+	entries := make([]backupEntry, 0, len(jobs))
+	for _, job := range jobs {
+		cp := *job
+		cp.Version = 0
+		value, err := json.Marshal(&cp)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, backupEntry{
+			key:   []byte(job.Group + "/" + job.ID),
+			value: value,
+		})
+	}
+	return entries, nil
+}
 
-	prefixLen := len(keyPrefix)
+func collectGroupEntries(repo *cronsun.Repository) ([]backupEntry, error) {
+	groups, err := repo.Groups.List(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch node groups: %w", err)
+	}
+	entries := make([]backupEntry, 0, len(groups))
+	for _, group := range groups {
+		cp := *group
+		cp.Version = 0
+		value, err := json.Marshal(&cp)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, backupEntry{
+			key:   []byte(group.ID),
+			value: value,
+		})
+	}
+	return entries, nil
+}
 
-	for i := range gresp.Kvs {
-		key := gresp.Kvs[i].Key[prefixLen:]
+func storeEntries(w io.Writer, entries []backupEntry) error {
+	for i := range entries {
+		key := entries[i].key
+		value := entries[i].value
 		if len(key) > math.MaxUint16 {
 			return fmt.Errorf("key %q is too long to backup", string(key))
 		}
-		if uint64(len(gresp.Kvs[i].Value)) > math.MaxUint32 {
+		if uint64(len(value)) > math.MaxUint32 {
 			return fmt.Errorf("value of key %q is too long to backup", string(key))
 		}
-		binary.LittleEndian.PutUint16(sizeBuf[:2], uint16(len(key)))                //nolint:gosec // 长度已在上方校验
-		binary.LittleEndian.PutUint32(sizeBuf[2:], uint32(len(gresp.Kvs[i].Value))) //nolint:gosec // 长度已在上方校验
+		binary.LittleEndian.PutUint16(sizeBuf[:2], uint16(len(key)))   //nolint:gosec // 长度已在上方校验
+		binary.LittleEndian.PutUint32(sizeBuf[2:], uint32(len(value))) //nolint:gosec // 长度已在上方校验
 
 		// length of key
-		if _, err = w.Write(sizeBuf[:2]); err != nil {
+		if _, err := w.Write(sizeBuf[:2]); err != nil {
 			return err
 		}
-		if _, err = w.Write(key); err != nil {
+		if _, err := w.Write(key); err != nil {
 			return err
 		}
 
 		// length of value
-		if _, err = w.Write(sizeBuf[2:]); err != nil {
+		if _, err := w.Write(sizeBuf[2:]); err != nil {
 			return err
 		}
-		if _, err = w.Write(gresp.Kvs[i].Value); err != nil {
+		if _, err := w.Write(value); err != nil {
 			return err
 		}
 	}

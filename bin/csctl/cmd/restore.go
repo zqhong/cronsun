@@ -2,17 +2,17 @@ package cmd
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
-	"sync"
 
 	"github.com/spf13/cobra"
 
 	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/conf"
 )
 
 var restoreFile string
@@ -25,7 +25,6 @@ var RestoreCmd = &cobra.Command{
 	Use:   "restore",
 	Short: "restore job & group data",
 	Run: func(cmd *cobra.Command, args []string) {
-		var err error
 		ea := NewExitAction()
 
 		restoreFile = strings.TrimSpace(restoreFile)
@@ -39,30 +38,25 @@ var RestoreCmd = &cobra.Command{
 			_ = r.Close()
 		}
 
-		restoreChan, wg := startRestoreProcess()
+		repo := cronsun.DefaultRepository()
+		if repo == nil || repo.Jobs == nil || repo.Groups == nil {
+			ea.Exitf("restore failed: %s", cronsun.ErrNotInitialized.Error())
+		}
+
 		for _, f := range r.File {
-			var keyPrefix string
 			switch f.Name {
-			case "job":
-				keyPrefix = conf.Config.Cmd
-			case "node_group":
-				keyPrefix = conf.Config.Group
+			case backupKindJob, backupKindGroup:
+			default:
+				continue
 			}
 
 			rc, err := f.Open()
 			ea.ExitOnErr(err)
-
-			ea.ExitOnErr(restoreKvs(rc, keyPrefix, restoreChan, wg))
+			err = restoreKvs(rc, f.Name, repo)
 			_ = rc.Close()
+			ea.ExitOnErr(err)
 		}
-
-		wg.Wait()
-		close(restoreChan)
 	},
-}
-
-type kv struct {
-	k, v string
 }
 
 var (
@@ -84,7 +78,7 @@ func fixRead(r io.Reader, p []byte) (int, error) {
 	return readLen, nil
 }
 
-func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.WaitGroup) error {
+func restoreKvs(r io.Reader, kind string, repo *cronsun.Repository) error {
 	for {
 		// read length of key
 		n, err := fixRead(r, keyLenBuf)
@@ -103,7 +97,7 @@ func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.Wait
 		if _, err = fixRead(r, keyBuf[:keyLen]); err != nil {
 			return err
 		}
-		key := keyBuf[:keyLen]
+		key := string(keyBuf[:keyLen])
 
 		// read length of value
 		if _, err = fixRead(r, valLenBuf); err != nil {
@@ -120,38 +114,52 @@ func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.Wait
 		}
 		value := valBuf[:valLen]
 
-		wg.Add(1)
-		storeChan <- &kv{
-			k: keyPrefix + string(key),
-			v: string(value),
+		if err := restoreEntry(kind, key, value, repo); err != nil {
+			fmt.Println("[Error] restore err:", err)
+			fmt.Println("\tKind: ", kind)
+			fmt.Println("\tKey: ", key)
+			fmt.Println("\tValue: ", string(value))
 		}
 	}
 
 	return nil
 }
 
-func startRestoreProcess() (chan *kv, *sync.WaitGroup) {
-	c := make(chan *kv)
-	wg := &sync.WaitGroup{}
-
-	const maxResries = 3
-	go func() {
-		for _kv := range c {
-			for retries := 1; retries <= maxResries; retries++ {
-				_, err := cronsun.DefalutClient.Put(_kv.k, _kv.v)
-				if err != nil {
-					if retries == maxResries {
-						fmt.Println("[Error] restore err:", err)
-						fmt.Println("\tKey: ", _kv.k)
-						fmt.Println("\tValue: ", _kv.v)
-					}
-					continue
+func restoreEntry(kind, key string, value []byte, repo *cronsun.Repository) error {
+	const maxRetries = 3
+	var err error
+	for retries := 1; retries <= maxRetries; retries++ {
+		switch kind {
+		case backupKindJob:
+			job := cronsun.Job{}
+			if err := json.Unmarshal(value, &job); err != nil {
+				return err
+			}
+			group, id, ok := strings.Cut(key, "/")
+			if ok {
+				if job.Group == "" {
+					job.Group = group
+				}
+				if job.ID == "" {
+					job.ID = id
 				}
 			}
-
-			wg.Done()
+			err = repo.Jobs.Put(context.Background(), &job)
+		case backupKindGroup:
+			group := cronsun.Group{}
+			if err := json.Unmarshal(value, &group); err != nil {
+				return err
+			}
+			if group.ID == "" {
+				group.ID = key
+			}
+			err = repo.Groups.Put(context.Background(), &group)
+		default:
+			return fmt.Errorf("unknown backup entry kind %q", kind)
 		}
-	}()
-
-	return c, wg
+		if err == nil {
+			return nil
+		}
+	}
+	return err
 }

@@ -1,14 +1,12 @@
 package cronsun
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 
-	client "go.etcd.io/etcd/client/v3"
-
 	"github.com/shunfei/cronsun/conf"
-	"github.com/shunfei/cronsun/log"
 )
 
 // 结点类型分组
@@ -18,62 +16,70 @@ type Group struct {
 	Name string `json:"name"`
 
 	NodeIDs []string `json:"nids"`
+	// 分组版本号，用于乐观锁更新（对应原 etcd ModRevision 语义）
+	Version int64 `json:"version,omitempty"`
 }
 
 func GetGroupByID(gid string) (g *Group, err error) {
 	if gid == "" {
-		return
+		return nil, ErrNotFound
 	}
-	resp, err := DefalutClient.Get(conf.Config.Group + gid)
-	if err != nil || resp.Count == 0 {
-		return
+	repo := DefaultRepository()
+	if repo == nil {
+		return nil, ErrNotInitialized
 	}
-
-	err = json.Unmarshal(resp.Kvs[0].Value, &g)
-	return
+	return repo.Groups.Get(context.Background(), gid)
 }
 
 // GetGroups 获取包含 nid 的 group
 // 如果 nid 为空，则获取所有的 group
 func GetGroups(nid string) (groups map[string]*Group, err error) {
-	resp, err := DefalutClient.Get(conf.Config.Group, client.WithPrefix())
+	repo := DefaultRepository()
+	if repo == nil {
+		return nil, ErrNotInitialized
+	}
+	list, err := repo.Groups.List(context.Background())
 	if err != nil {
-		return
+		return nil, err
 	}
 
-	count := len(resp.Kvs)
-	groups = make(map[string]*Group, count)
-	if count == 0 {
-		return
-	}
-
-	for _, g := range resp.Kvs {
-		group := new(Group)
-		if e := json.Unmarshal(g.Value, group); e != nil {
-			log.Warnf("group[%s] umarshal err: %s", string(g.Key), e.Error())
-			continue
-		}
+	groups = make(map[string]*Group, len(list))
+	for _, group := range list {
 		if nid == "" || group.Included(nid) {
 			groups[group.ID] = group
 		}
 	}
-	return
+	return groups, nil
 }
 
-func WatchGroups() client.WatchChan {
-	return DefalutClient.Watch(conf.Config.Group, client.WithPrefix(), client.WithPrevKV())
+// WatchGroups 监听节点分组变更。
+func WatchGroups(ctx context.Context) (<-chan GroupEvent, error) {
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return nil, ErrNotInitialized
+	}
+	return coord.WatchGroups(ctx)
+}
+
+func parseGroupValue(key, value []byte, version int64) (*Group, error) {
+	g := new(Group)
+	if err := json.Unmarshal(value, g); err != nil {
+		return nil, fmt.Errorf("group[%s] umarshal err: %s", string(key), err.Error())
+	}
+	g.Version = version
+	return g, nil
 }
 
 func GetGroupFromKv(key, value []byte) (g *Group, err error) {
-	g = new(Group)
-	if err = json.Unmarshal(value, g); err != nil {
-		err = fmt.Errorf("group[%s] umarshal err: %s", string(key), err.Error())
-	}
-	return
+	return parseGroupValue(key, value, 0)
 }
 
-func DeleteGroupByID(id string) (*client.DeleteResponse, error) {
-	return DefalutClient.Delete(GroupKey(id))
+func DeleteGroupByID(id string) error {
+	repo := DefaultRepository()
+	if repo == nil {
+		return ErrNotInitialized
+	}
+	return repo.Groups.Delete(context.Background(), id)
 }
 
 func GroupKey(id string) string {
@@ -84,13 +90,16 @@ func (g *Group) Key() string {
 	return GroupKey(g.ID)
 }
 
-func (g *Group) Put(modRev int64) (*client.PutResponse, error) {
-	b, err := json.Marshal(g)
-	if err != nil {
-		return nil, err
+// Put 保存分组；modRev 非 0 时作为乐观锁版本号，对应原 etcd PutWithModRev 语义。
+func (g *Group) Put(modRev int64) error {
+	repo := DefaultRepository()
+	if repo == nil {
+		return ErrNotInitialized
 	}
-
-	return DefalutClient.PutWithModRev(g.Key(), string(b), modRev)
+	if modRev == 0 {
+		return repo.Groups.Put(context.Background(), g)
+	}
+	return repo.Groups.Update(context.Background(), g, modRev)
 }
 
 func (g *Group) Check() error {
@@ -115,4 +124,13 @@ func (g *Group) Included(nid string) bool {
 	}
 
 	return false
+}
+
+// GetNodeGroups 按 ID 升序返回所有节点分组。
+func GetNodeGroups() (list []*Group, err error) {
+	repo := DefaultRepository()
+	if repo == nil {
+		return nil, ErrNotInitialized
+	}
+	return repo.Groups.List(context.Background())
 }

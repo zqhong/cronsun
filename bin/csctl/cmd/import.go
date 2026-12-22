@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
 	"fmt"
 	"math/rand"
 	"os/exec"
@@ -68,14 +68,12 @@ var ImportCmd = &cobra.Command{
 			if err := job.Check(); err != nil {
 				ea.Exitf("job check error:%s", err.Error())
 			}
-			b, err := json.Marshal(job)
-			if err != nil {
-				ea.Exitf("json marshal error:%s", err.Error())
+			repo := cronsun.DefaultRepository()
+			if repo == nil || repo.Jobs == nil {
+				ea.Exitf("put job error:%s", cronsun.ErrNotInitialized.Error())
 			}
-
-			_, err = cronsun.DefalutClient.Put(job.Key(), string(b))
-			if err != nil {
-				ea.Exitf("etcd put error:%s", err.Error())
+			if err := repo.Jobs.Put(context.Background(), &job); err != nil {
+				ea.Exitf("put job error:%s", err.Error())
 			}
 			successCount++
 			fmt.Printf("crontab-%s %s has import to the cronsun, the job id is:%s\n", cron.timer, cron.cmd, job.ID)

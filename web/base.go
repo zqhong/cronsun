@@ -18,14 +18,17 @@ import (
 )
 
 const (
-	emailField   = "email"
-	cleanupField = "cleanup"
+	emailField = "email"
 )
 
 var sessManager session.SessionManager
 
 func InitServer() (*http.Server, error) {
-	sessManager = session.NewEtcdStore(cronsun.DefalutClient, conf.Config.Web.Session)
+	repo := cronsun.DefaultRepository()
+	if repo == nil || repo.Sessions == nil {
+		return nil, cronsun.ErrNotInitialized
+	}
+	sessManager = session.NewManager(repo.Sessions, conf.Config.Web.Session)
 
 	if err := checkAuthBasicData(); err != nil {
 		return nil, err

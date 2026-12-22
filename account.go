@@ -1,10 +1,8 @@
 package cronsun
 
 import (
+	"context"
 	"time"
-
-	"gopkg.in/mgo.v2"
-	"gopkg.in/mgo.v2/bson"
 )
 
 const (
@@ -14,16 +12,16 @@ const (
 )
 
 type Account struct {
-	ID       bson.ObjectId `bson:"_id" json:"id"`
-	Role     Role          `bson:"role" json:"role"`
-	Email    string        `bson:"email" json:"email"`
-	Password string        `bson:"password" json:"password"`
-	Salt     string        `bson:"salt" json:"salt"`
-	Status   UserStatus    `bson:"status" json:"status"`
-	Session  string        `bson:"session" json:"-"`
+	ID       string     `json:"id"`
+	Role     Role       `json:"role"`
+	Email    string     `json:"email"`
+	Password string     `json:"password"`
+	Salt     string     `json:"salt"`
+	Status   UserStatus `json:"status"`
+	Session  string     `json:"-"`
 	// If true, role and status are unchangeable, email and password can be change by it self only.
-	Unchangeable bool      `bson:"unchangeable" json:"-"`
-	CreateTime   time.Time `bson:"createTime" json:"createTime"`
+	Unchangeable bool      `json:"-"`
+	CreateTime   time.Time `json:"createTime"`
 }
 
 type Role int
@@ -69,41 +67,61 @@ func (s UserStatus) Defined() bool {
 	return false
 }
 
-func GetAccounts(query bson.M) (list []Account, err error) {
-	err = mgoDB.WithC(CollAccount, func(c *mgo.Collection) error {
-		return c.Find(query).All(&list)
-	})
-	return
+func defaultAccountStore() (AccountStore, error) {
+	repo := DefaultRepository()
+	if repo == nil || repo.Accounts == nil {
+		return nil, ErrNotInitialized
+	}
+	return repo.Accounts, nil
+}
+
+func GetAccounts(query AccountQuery) (list []*Account, err error) {
+	store, err := defaultAccountStore()
+	if err != nil {
+		return nil, err
+	}
+	return store.List(context.Background(), query)
 }
 
 func GetAccountByEmail(email string) (u *Account, err error) {
-	err = mgoDB.FindOne(CollAccount, bson.M{accountEmailField: email}, &u)
-	return
+	store, err := defaultAccountStore()
+	if err != nil {
+		return nil, err
+	}
+	return store.GetByEmail(context.Background(), email)
 }
 
 func CreateAccount(u *Account) error {
-	u.ID = bson.NewObjectId()
-	u.CreateTime = time.Now()
-	return mgoDB.Insert(CollAccount, u)
+	if u.CreateTime.IsZero() {
+		u.CreateTime = time.Now()
+	}
+	store, err := defaultAccountStore()
+	if err != nil {
+		return err
+	}
+	return store.Create(context.Background(), u)
 }
 
-func UpdateAccount(query, change bson.M) error {
-	return mgoDB.WithC(CollAccount, func(c *mgo.Collection) error {
-		return c.Update(query, bson.M{"$set": change})
-	})
+func UpdateAccount(email string, update AccountUpdate) error {
+	store, err := defaultAccountStore()
+	if err != nil {
+		return err
+	}
+	return store.Update(context.Background(), email, update)
 }
 
 func BanAccount(email string) error {
-	return mgoDB.WithC(CollAccount, func(c *mgo.Collection) error {
-		return c.Update(bson.M{accountEmailField: email}, bson.M{"$set": bson.M{"status": UserBanned}})
-	})
+	store, err := defaultAccountStore()
+	if err != nil {
+		return err
+	}
+	return store.Ban(context.Background(), email)
 }
 
 func EnsureAccountIndex() error {
-	return mgoDB.WithC(CollAccount, func(c *mgo.Collection) error {
-		return c.EnsureIndex(mgo.Index{
-			Key:    []string{accountEmailField},
-			Unique: true,
-		})
-	})
+	store, err := defaultAccountStore()
+	if err != nil {
+		return err
+	}
+	return store.EnsureIndex(context.Background())
 }

@@ -36,10 +36,23 @@ func Init(baseConfFile string, watchConfiFile bool) (err error) {
 	}
 
 	// init mongoDB
-	if mgoDB, err = db.NewMdb(conf.Config.Mgo); err != nil {
+	mgoDB, err := db.NewMdb(conf.Config.Mgo)
+	if err != nil {
 		return fmt.Errorf("connect to MongoDB %s failed: %w",
 			conf.Config.Mgo.Hosts, err)
 	}
+
+	// 组装仓储与协调器实现，业务层仅依赖接口。
+	SetRepository(&Repository{
+		Jobs:     newEtcdJobStore(DefalutClient),
+		Groups:   newEtcdGroupStore(DefalutClient),
+		Nodes:    newMongoNodeStore(mgoDB),
+		JobLogs:  newMongoJobLogStore(mgoDB),
+		Accounts: newMongoAccountStore(mgoDB),
+		Sessions: newEtcdSessionStore(DefalutClient),
+		Stats:    newMongoStatStore(mgoDB),
+	})
+	SetCoordinator(newEtcdCoordinator(DefalutClient))
 
 	_Uid = os.Getuid()
 

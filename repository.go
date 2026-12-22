@@ -1,0 +1,194 @@
+package cronsun
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// Repository 聚合持久化仓储接口。
+// 业务层只依赖这里的接口，具体实现可以是 etcd/mongo，也可以是后续的 SQL 存储。
+type Repository struct {
+	Jobs     JobStore
+	Groups   GroupStore
+	Nodes    NodeStore
+	JobLogs  JobLogStore
+	Accounts AccountStore
+	Sessions SessionStore
+	Stats    StatStore
+}
+
+// JobStore 负责任务的持久化 CRUD 与乐观锁。
+// Get/List 返回的 Job.Version 为当前版本号，Update 时传入期望版本号。
+type JobStore interface {
+	Get(ctx context.Context, group, id string) (*Job, error)
+	// List 返回指定 group 的任务；group 为空时返回所有任务，按 key 排序。
+	List(ctx context.Context, group string) ([]*Job, error)
+	// Put 无条件创建或覆盖任务，并回填新的 Version。
+	Put(ctx context.Context, job *Job) error
+	// Update 以乐观锁更新任务：version 必须与当前版本一致，否则返回 ErrValueMayChanged。
+	// version 为 0 时退化为无条件写入，保持与历史 PutWithModRev 语义一致。
+	Update(ctx context.Context, job *Job, version int64) error
+	Delete(ctx context.Context, group, id string) error
+	Count(ctx context.Context) (int64, error)
+	// ListGroups 返回所有出现过任务的 job group 名称，升序去重。
+	ListGroups(ctx context.Context) ([]string, error)
+}
+
+// GroupStore 负责节点分组的持久化 CRUD 与乐观锁。
+type GroupStore interface {
+	Get(ctx context.Context, id string) (*Group, error)
+	// List 返回所有分组，按 ID 排序。
+	List(ctx context.Context) ([]*Group, error)
+	Put(ctx context.Context, group *Group) error
+	Update(ctx context.Context, group *Group, version int64) error
+	Delete(ctx context.Context, id string) error
+	Count(ctx context.Context) (int64, error)
+}
+
+// NodeStore 负责节点生命周期信息（存活状态、IP、主机名等）的持久化。
+type NodeStore interface {
+	Get(ctx context.Context, id string) (*Node, error)
+	List(ctx context.Context) ([]*Node, error)
+	Upsert(ctx context.Context, node *Node) error
+	Delete(ctx context.Context, id string) error
+	IsAlive(ctx context.Context, id string) (bool, error)
+}
+
+// JobLogFilter 描述日志查询条件，避免业务层直接拼装底层数据库查询语句。
+type JobLogFilter struct {
+	// Hostnames/Names 为不区分大小写的模糊包含匹配，多个条件之间为 OR。
+	Hostnames    []string
+	Names        []string
+	IPs          []string
+	JobIDs       []string
+	Begin        time.Time // BeginTime >= Begin
+	EndExclusive time.Time // EndTime < EndExclusive
+	FailedOnly   bool
+}
+
+// SortOrder 描述日志列表按 BeginTime 的排序方向。
+type SortOrder int
+
+const (
+	SortAsc SortOrder = iota
+	SortDesc
+)
+
+// LogListOptions 描述日志列表分页与排序。
+type LogListOptions struct {
+	Page     int
+	PageSize int
+	Order    SortOrder
+}
+
+// LogNodeRefUpdate 用于升级历史日志中的节点引用信息；空字段表示不修改。
+type LogNodeRefUpdate struct {
+	OldNodeID string
+	NewNodeID string
+	Hostname  string
+	IP        string
+}
+
+// JobLogStore 负责任务执行日志、最新日志及清理。
+type JobLogStore interface {
+	Get(ctx context.Context, id string) (*JobLog, error)
+	// List 查询历史日志（不返回 command/output 大字段），返回列表与总数。
+	List(ctx context.Context, filter JobLogFilter, opts LogListOptions) (list []*JobLog, total int, err error)
+	// ListLatest 查询每个节点上每个任务的最新日志。
+	ListLatest(ctx context.Context, filter JobLogFilter, opts LogListOptions) (list []*JobLatestLog, total int, err error)
+	// LatestByJobIDs 返回指定任务的最新日志，以 jobId 为 key。
+	LatestByJobIDs(ctx context.Context, jobIDs []string) (map[string]*JobLatestLog, error)
+	// Create 保存执行日志并更新对应任务的最新日志；日志 ID 为空时由实现生成。
+	Create(ctx context.Context, log *JobLog) error
+	// Cleanup 清理已过期日志。
+	Cleanup(ctx context.Context, now time.Time, expiration time.Duration) error
+	// UpdateNodeRefs 批量更新历史日志中的节点信息。
+	UpdateNodeRefs(ctx context.Context, update LogNodeRefUpdate) error
+	// EnsureIndex 初始化存储层索引（SQL 后端可实现为迁移或空操作）。
+	EnsureIndex(ctx context.Context) error
+}
+
+// AccountQuery 描述账号查询条件，零值表示不过滤。
+type AccountQuery struct {
+	Role   Role
+	Status UserStatus
+}
+
+// AccountUpdate 描述账号部分更新；nil 字段表示不修改。
+type AccountUpdate struct {
+	Email    *string
+	Role     *Role
+	Status   *UserStatus
+	Password *string
+	Salt     *string
+	Session  *string
+}
+
+// Empty 返回是否没有任何待更新字段。
+func (u AccountUpdate) Empty() bool {
+	return u.Email == nil && u.Role == nil && u.Status == nil &&
+		u.Password == nil && u.Salt == nil && u.Session == nil
+}
+
+// AccountStore 负责账号的持久化 CRUD。
+type AccountStore interface {
+	List(ctx context.Context, query AccountQuery) ([]*Account, error)
+	GetByEmail(ctx context.Context, email string) (*Account, error)
+	// Create 创建账号；ID 为空时由实现生成新 ID。
+	Create(ctx context.Context, account *Account) error
+	Update(ctx context.Context, email string, update AccountUpdate) error
+	Ban(ctx context.Context, email string) error
+	EnsureIndex(ctx context.Context) error
+}
+
+// SessionStore 负责会话数据的持久化与过期。
+type SessionStore interface {
+	Get(ctx context.Context, key string) ([]byte, error)
+	Put(ctx context.Context, key string, data []byte, ttl time.Duration) error
+	Delete(ctx context.Context, key string) error
+}
+
+// StatStore 负责任务执行统计。
+type StatStore interface {
+	JobStat(ctx context.Context) (*StatExecuted, error)
+	JobDailyStats(ctx context.Context, begin, end time.Time) ([]*StatExecuted, error)
+	// IncrJobStat 为指定日期累计一次任务执行结果。
+	IncrJobStat(ctx context.Context, date string, success bool) error
+}
+
+var (
+	serviceMu    sync.RWMutex
+	defaultRepo  *Repository
+	defaultCoord Coordinator
+)
+
+// SetRepository 设置默认仓储实现，供 Init 及测试注入使用。
+func SetRepository(repo *Repository) {
+	serviceMu.Lock()
+	defaultRepo = repo
+	serviceMu.Unlock()
+}
+
+// DefaultRepository 返回当前默认仓储实现。
+func DefaultRepository() *Repository {
+	serviceMu.RLock()
+	repo := defaultRepo
+	serviceMu.RUnlock()
+	return repo
+}
+
+// SetCoordinator 设置默认协调器实现，供 Init 及测试注入使用。
+func SetCoordinator(coord Coordinator) {
+	serviceMu.Lock()
+	defaultCoord = coord
+	serviceMu.Unlock()
+}
+
+// DefaultCoordinator 返回当前默认协调器实现。
+func DefaultCoordinator() Coordinator {
+	serviceMu.RLock()
+	coord := defaultCoord
+	serviceMu.RUnlock()
+	return coord
+}

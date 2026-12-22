@@ -5,6 +5,7 @@ import "errors"
 var (
 	ErrNotFound        = errors.New("record not found")
 	ErrValueMayChanged = errors.New("the value has been changed by others on this time")
+	ErrNotInitialized  = errors.New("storage or coordinator is not initialized")
 
 	ErrEmptyJobName        = errors.New("name of job is empty")
 	ErrEmptyJobCommand     = errors.New("command of job is empty")

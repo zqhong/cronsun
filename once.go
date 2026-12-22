@@ -1,10 +1,6 @@
 package cronsun
 
-import (
-	client "go.etcd.io/etcd/client/v3"
-
-	"github.com/shunfei/cronsun/conf"
-)
+import "context"
 
 // PutOnce 马上执行 job 任务
 // 注册到 /cronsun/once/group/<jobID>
@@ -12,10 +8,18 @@ import (
 // 若执行单个结点，则值为 NodeID
 // 若 job 所在的结点都需执行，则值为空 ""
 func PutOnce(group, jobID, nodeID string) error {
-	_, err := DefalutClient.Put(conf.Config.Once+group+"/"+jobID, nodeID)
-	return err
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return ErrNotInitialized
+	}
+	return coord.PutOnce(context.Background(), group, jobID, nodeID)
 }
 
-func WatchOnce() client.WatchChan {
-	return DefalutClient.Watch(conf.Config.Once, client.WithPrefix())
+// WatchOnce 监听马上执行任务的请求。
+func WatchOnce(ctx context.Context) (<-chan OnceEvent, error) {
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return nil, ErrNotInitialized
+	}
+	return coord.WatchOnce(ctx)
 }

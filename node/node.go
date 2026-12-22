@@ -1,18 +1,18 @@
 package node
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"maps"
 	"os"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/robfig/cron/v3"
-	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
@@ -22,9 +22,11 @@ import (
 
 // Node 执行 cron 命令服务的结构体
 type Node struct {
-	*cronsun.Client
 	*cronsun.Node
 	*cron.Cron
+
+	repo  *cronsun.Repository
+	coord cronsun.Coordinator
 
 	// key 为 cmd 的 ID（cmd.GetID），值为 cron 的 entry ID
 	// 可通过获取 entry ID，来删除这个 cron 任务
@@ -38,12 +40,41 @@ type Node struct {
 	// 删除的 job id，用于 group 更新
 	delIDs map[string]bool
 
-	ttl  int64
-	lID  client.LeaseID // lease id
-	done chan struct{}
+	ttl      int64
+	lease    cronsun.Lease
+	done     chan struct{}
+	ctx      context.Context //nolint:containedctx // 节点内多个 watcher 共享同一取消信号
+	cancel   context.CancelFunc
+	stopOnce sync.Once
+}
+
+func (n *Node) repository() *cronsun.Repository {
+	if n.repo != nil {
+		return n.repo
+	}
+	return cronsun.DefaultRepository()
+}
+
+func (n *Node) coordinator() cronsun.Coordinator {
+	if n.coord != nil {
+		return n.coord
+	}
+	return cronsun.DefaultCoordinator()
+}
+
+func (n *Node) nodeContext() context.Context {
+	if n.ctx != nil {
+		return n.ctx
+	}
+	return context.Background()
 }
 
 func NewNode(cfg *conf.Conf) (n *Node, err error) {
+	return NewNodeWithServices(cfg, cronsun.DefaultRepository(), cronsun.DefaultCoordinator())
+}
+
+// NewNodeWithServices 使用指定的仓储与协调器创建节点，便于测试与替换存储后端。
+func NewNodeWithServices(cfg *conf.Conf, repo *cronsun.Repository, coord cronsun.Coordinator) (n *Node, err error) {
 	uuid, err := cfg.UUID()
 	if err != nil {
 		return
@@ -60,8 +91,8 @@ func NewNode(cfg *conf.Conf) (n *Node, err error) {
 		err = nil
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	n = &Node{
-		Client: cronsun.DefalutClient,
 		Node: &cronsun.Node{
 			ID:       uuid,
 			PID:      strconv.Itoa(os.Getpid()),
@@ -71,6 +102,9 @@ func NewNode(cfg *conf.Conf) (n *Node, err error) {
 		},
 		Cron: cron.New(cron.WithSeconds()),
 
+		repo:  repo,
+		coord: coord,
+
 		jobs:             make(Jobs, 8),
 		groups:           make(Groups),
 		cmds:             make(map[string]*cronsun.Cmd),
@@ -79,15 +113,17 @@ func NewNode(cfg *conf.Conf) (n *Node, err error) {
 		link:   newLink(8),
 		delIDs: make(map[string]bool, 8),
 
-		ttl:  cfg.TTL,
-		done: make(chan struct{}),
+		ttl:    cfg.TTL,
+		done:   make(chan struct{}),
+		ctx:    ctx,
+		cancel: cancel,
 	}
 	return
 }
 
 // 注册到 /cronsun/node/xx
 func (n *Node) Register() (err error) {
-	pid, err := n.Exist()
+	pid, err := n.existPresence()
 	if err != nil {
 		return
 	}
@@ -99,17 +135,51 @@ func (n *Node) Register() (err error) {
 	return n.set()
 }
 
+func (n *Node) existPresence() (int, error) {
+	coord := n.coordinator()
+	if coord == nil {
+		return -1, cronsun.ErrNotInitialized
+	}
+	pidStr, exists, err := coord.GetNodePresence(n.nodeContext(), n.ID)
+	if err != nil {
+		return -1, err
+	}
+	if !exists {
+		return -1, nil
+	}
+	pid, err := strconv.Atoi(pidStr)
+	if err != nil {
+		if err := coord.DeleteNodePresence(n.nodeContext(), n.ID); err != nil {
+			return -1, err
+		}
+		return -1, nil
+	}
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return -1, err
+	}
+	if p != nil && p.Signal(syscall.Signal(0)) == nil {
+		return pid, nil
+	}
+	return -1, nil
+}
+
 func (n *Node) set() error {
-	resp, err := n.Grant(n.ttl + 2)
+	coord := n.coordinator()
+	if coord == nil {
+		return cronsun.ErrNotInitialized
+	}
+	lease, err := coord.GrantLease(n.nodeContext(), time.Duration(n.ttl+2)*time.Second)
 	if err != nil {
 		return err
 	}
 
-	if _, err = n.Node.Put(client.WithLease(resp.ID)); err != nil {
+	if err = coord.PutNodePresence(n.nodeContext(), n.ID, n.PID, lease); err != nil {
+		_ = lease.Revoke(n.nodeContext())
 		return err
 	}
 
-	n.lID = resp.ID
+	n.lease = lease
 	n.writePIDFile()
 
 	return nil
@@ -154,26 +224,26 @@ func (n *Node) removePIDFile() {
 func (n *Node) keepAlive() {
 	duration := time.Duration(n.ttl) * time.Second
 	timer := time.NewTimer(duration)
+	defer timer.Stop()
 	for {
 		select {
 		case <-n.done:
 			return
 		case <-timer.C:
-			if n.lID > 0 {
-				_, err := n.KeepAliveOnce(n.lID)
-				if err == nil {
+			if n.lease != nil {
+				if err := n.lease.KeepAlive(n.nodeContext()); err == nil {
 					timer.Reset(duration)
 					continue
+				} else { //nolint:revive // 在错误分支保留 err 以便日志输出
+					log.Warnf("%s lease keepAlive err: %s, try to reset...", n.String(), err.Error())
+					n.lease = nil
 				}
-
-				log.Warnf("%s lid[%x] keepAlive err: %s, try to reset...", n.String(), n.lID, err.Error())
-				n.lID = 0
 			}
 
 			if err := n.set(); err != nil {
-				log.Warnf("%s set lid err: %s, try to reset after %d seconds...", n.String(), err.Error(), n.ttl)
+				log.Warnf("%s set lease err: %s, try to reset after %d seconds...", n.String(), err.Error(), n.ttl)
 			} else {
-				log.Infof("%s set lid[%x] success", n.String(), n.lID)
+				log.Infof("%s set lease success", n.String())
 			}
 			timer.Reset(duration)
 		}
@@ -181,16 +251,22 @@ func (n *Node) keepAlive() {
 }
 
 func (n *Node) loadJobs() (err error) {
-	if n.groups, err = cronsun.GetGroups(""); err != nil {
-		return
+	repo := n.repository()
+	if repo == nil || repo.Groups == nil || repo.Jobs == nil {
+		return cronsun.ErrNotInitialized
 	}
 
-	jobs, err := cronsun.GetJobs()
+	groupList, err := repo.Groups.List(n.nodeContext())
 	if err != nil {
 		return
 	}
+	n.groups = make(Groups, len(groupList))
+	for _, g := range groupList {
+		n.groups[g.ID] = g
+	}
 
-	if len(jobs) == 0 {
+	jobs, err := repo.Jobs.List(n.nodeContext(), "")
+	if err != nil {
 		return
 	}
 
@@ -199,7 +275,7 @@ func (n *Node) loadJobs() (err error) {
 		n.addJob(job, false)
 	}
 
-	return
+	return nil
 }
 
 func (n *Node) addJob(job *cronsun.Job, notice bool) {
@@ -417,7 +493,7 @@ func (n *Node) groupAddNode(g *cronsun.Group) {
 				continue
 			}
 
-			if job, err = cronsun.GetJob(jl.gname, jid); err != nil {
+			if job, err = n.repository().Jobs.Get(n.nodeContext(), jl.gname, jid); err != nil {
 				log.Warnf("get job[%s][%s] err: %s", jl.gname, jid, err.Error())
 				n.delGroupJob(g.ID, jid)
 				continue
@@ -482,127 +558,136 @@ func (n *Node) KillExcutingProc(process *cronsun.Process) {
 }
 
 func (n *Node) watchJobs() {
-	rch := cronsun.WatchJobs()
+	coord := n.coordinator()
+	if coord == nil {
+		log.Warnf("watch jobs err: %s", cronsun.ErrNotInitialized.Error())
+		return
+	}
+	rch, err := coord.WatchJobs(n.nodeContext())
+	if err != nil {
+		log.Warnf("watch jobs err: %s", err.Error())
+		return
+	}
 
-	for wresp := range rch {
-		for _, ev := range wresp.Events {
-			switch {
-			case ev.IsCreate():
-				job, err := cronsun.GetJobFromKv(ev.Kv.Key, ev.Kv.Value)
-				if err != nil {
-					log.Warnf("err: %s, kv: %s", err.Error(), ev.Kv.String())
-					continue
-				}
-
-				job.Init(n.ID, n.Hostname, n.IP)
-				n.addJob(job, true)
-			case ev.IsModify():
-				job, err := cronsun.GetJobFromKv(ev.Kv.Key, ev.Kv.Value)
-				if err != nil {
-					log.Warnf("err: %s, kv: %s", err.Error(), ev.Kv.String())
-					continue
-				}
-
-				job.Init(n.ID, n.Hostname, n.IP)
-				n.modJob(job)
-			case ev.Type == client.EventTypeDelete:
-				n.delJob(cronsun.GetIDFromKey(string(ev.Kv.Key)))
-			default:
-				log.Warnf("unknown event type[%v] from job[%s]", ev.Type, string(ev.Kv.Key))
+	for ev := range rch {
+		switch ev.Type {
+		case cronsun.EventCreate:
+			if ev.Job == nil {
+				continue
 			}
+			ev.Job.Init(n.ID, n.Hostname, n.IP)
+			n.addJob(ev.Job, true)
+		case cronsun.EventModify:
+			if ev.Job == nil {
+				continue
+			}
+			ev.Job.Init(n.ID, n.Hostname, n.IP)
+			n.modJob(ev.Job)
+		case cronsun.EventDelete:
+			n.delJob(ev.ID)
+		default:
+			log.Warnf("unknown event type[%v] for job[%s]", ev.Type, ev.ID)
 		}
 	}
 }
 
 func (n *Node) watchExecutingProc() {
-	rch := cronsun.WatchProcs(n.ID)
+	coord := n.coordinator()
+	if coord == nil {
+		log.Warnf("watch procs err: %s", cronsun.ErrNotInitialized.Error())
+		return
+	}
+	rch, err := coord.WatchProcs(n.nodeContext(), n.ID)
+	if err != nil {
+		log.Warnf("watch procs err: %s", err.Error())
+		return
+	}
 
-	for wresp := range rch {
-		for _, ev := range wresp.Events {
-			if !ev.IsModify() {
-				continue
-			}
-			key := string(ev.Kv.Key)
-			process, err := cronsun.GetProcFromKey(key)
-			if err != nil {
-				log.Warnf("err: %s, kv: %s", err.Error(), ev.Kv.String())
-				continue
-			}
-
-			val := string(ev.Kv.Value)
-			pv := &cronsun.ProcessVal{}
-			err = json.Unmarshal([]byte(val), pv)
-			if err != nil {
-				continue
-			}
-			process.ProcessVal = *pv
-			if process.Killed {
-				n.KillExcutingProc(process)
-			}
+	for ev := range rch {
+		if ev.Process == nil {
+			continue
+		}
+		if ev.Type == cronsun.EventDelete {
+			continue
+		}
+		if ev.Process.Killed {
+			n.KillExcutingProc(ev.Process)
 		}
 	}
 }
 
 func (n *Node) watchGroups() {
-	rch := cronsun.WatchGroups()
-	for wresp := range rch {
-		for _, ev := range wresp.Events {
-			switch {
-			case ev.IsCreate():
-				g, err := cronsun.GetGroupFromKv(ev.Kv.Key, ev.Kv.Value)
-				if err != nil {
-					log.Warnf("err: %s, kv: %s", err.Error(), ev.Kv.String())
-					continue
-				}
-
-				n.addGroup(g)
-			case ev.IsModify():
-				g, err := cronsun.GetGroupFromKv(ev.Kv.Key, ev.Kv.Value)
-				if err != nil {
-					log.Warnf("err: %s, kv: %s", err.Error(), ev.Kv.String())
-					continue
-				}
-
-				n.modGroup(g)
-			case ev.Type == client.EventTypeDelete:
-				n.delGroup(cronsun.GetIDFromKey(string(ev.Kv.Key)))
-			default:
-				log.Warnf("unknown event type[%v] from group[%s]", ev.Type, string(ev.Kv.Key))
+	coord := n.coordinator()
+	if coord == nil {
+		log.Warnf("watch groups err: %s", cronsun.ErrNotInitialized.Error())
+		return
+	}
+	rch, err := coord.WatchGroups(n.nodeContext())
+	if err != nil {
+		log.Warnf("watch groups err: %s", err.Error())
+		return
+	}
+	for ev := range rch {
+		switch ev.Type {
+		case cronsun.EventCreate:
+			if ev.Group == nil {
+				continue
 			}
+			n.addGroup(ev.Group)
+		case cronsun.EventModify:
+			if ev.Group == nil {
+				continue
+			}
+			n.modGroup(ev.Group)
+		case cronsun.EventDelete:
+			n.delGroup(ev.ID)
+		default:
+			log.Warnf("unknown event type[%v] for group[%s]", ev.Type, ev.ID)
 		}
 	}
 }
 
 func (n *Node) watchOnce() {
-	rch := cronsun.WatchOnce()
-	for wresp := range rch {
-		for _, ev := range wresp.Events {
-			switch {
-			case ev.IsCreate(), ev.IsModify():
-				if len(ev.Kv.Value) != 0 && string(ev.Kv.Value) != n.ID {
-					continue
-				}
-
-				job, ok := n.jobs[cronsun.GetIDFromKey(string(ev.Kv.Key))]
-				if !ok || !job.IsRunOn(n.ID, n.groups) {
-					continue
-				}
-
-				go job.RunWithRecovery()
-			}
+	coord := n.coordinator()
+	if coord == nil {
+		log.Warnf("watch once err: %s", cronsun.ErrNotInitialized.Error())
+		return
+	}
+	rch, err := coord.WatchOnce(n.nodeContext())
+	if err != nil {
+		log.Warnf("watch once err: %s", err.Error())
+		return
+	}
+	for ev := range rch {
+		if ev.NodeID != "" && ev.NodeID != n.ID {
+			continue
 		}
+
+		job, ok := n.jobs[ev.JobID]
+		if !ok || !job.IsRunOn(n.ID, n.groups) {
+			continue
+		}
+
+		go job.RunWithRecovery()
 	}
 }
 
 func (n *Node) watchCsctl() {
-	rch := cronsun.WatchCsctl()
-	for wresp := range rch {
-		for _, ev := range wresp.Events {
-			switch {
-			case ev.IsCreate(), ev.IsModify():
-				_ = n.executCsctlCmd(ev.Kv.Key, ev.Kv.Value)
-			}
+	coord := n.coordinator()
+	if coord == nil {
+		log.Warnf("watch csctl err: %s", cronsun.ErrNotInitialized.Error())
+		return
+	}
+	rch, err := coord.WatchCsctl(n.nodeContext())
+	if err != nil {
+		log.Warnf("watch csctl err: %s", err.Error())
+		return
+	}
+	for ev := range rch {
+		if ev.Cmd == nil {
+			continue
 		}
+		_ = n.executCsctl(ev.Cmd)
 	}
 }
 
@@ -623,7 +708,8 @@ func (n *Node) Run() (err error) {
 
 	go n.startWatchers()
 
-	n.On()
+	n.Alived, n.Version, n.UpTime = true, cronsun.Version, time.Now()
+	n.syncNode()
 	return
 }
 
@@ -637,10 +723,22 @@ func (n *Node) startWatchers() {
 
 // 停止服务
 func (n *Node) Stop(i any) {
-	n.Down()
-	close(n.done)
-	_, _ = n.Del()
-	_ = n.Close()
-	n.Cron.Stop()
-	n.removePIDFile()
+	n.stopOnce.Do(func() {
+		n.Alived, n.DownTime = false, time.Now()
+		n.syncNode()
+
+		if coord := n.coordinator(); coord != nil {
+			_ = coord.DeleteNodePresence(n.nodeContext(), n.ID)
+		}
+		if n.cancel != nil {
+			n.cancel()
+		}
+		if n.done != nil {
+			close(n.done)
+		}
+		if n.Cron != nil {
+			n.Cron.Stop()
+		}
+		n.removePIDFile()
+	})
 }

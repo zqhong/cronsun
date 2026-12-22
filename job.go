@@ -16,8 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	client "go.etcd.io/etcd/client/v3"
-
 	"github.com/robfig/cron/v3"
 
 	"github.com/shunfei/cronsun/conf"
@@ -35,22 +33,8 @@ const (
 	KindInterval // 一个任务执行间隔内允许执行一次
 )
 
-// 以下依赖用于隔离存储与网络，便于测试核心调度逻辑。
-var (
-	createJobLog = CreateJobLog
-	grantLease   = func(ttl int64) (*client.LeaseGrantResponse, error) {
-		return DefalutClient.Grant(ttl)
-	}
-	getLock = func(key string, id client.LeaseID) (bool, error) {
-		return DefalutClient.GetLock(key, id)
-	}
-	revokeLease = func(id client.LeaseID) (*client.LeaseRevokeResponse, error) {
-		return DefalutClient.Revoke(id)
-	}
-	keepAliveOnce = func(id client.LeaseID) (*client.LeaseKeepAliveResponse, error) {
-		return DefalutClient.KeepAliveOnce(id)
-	}
-)
+// createJobLog 便于测试隔离日志写入。
+var createJobLog = CreateJobLog
 
 var jobRuleParser = cron.NewParser(
 	cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
@@ -89,6 +73,8 @@ type Job struct {
 	To []string `json:"to"`
 	// 单独对任务指定日志清除时间
 	LogExpiration int `json:"log_expiration"`
+	// 任务版本号，用于乐观锁更新（对应原 etcd ModRevision 语义）
+	Version int64 `json:"version,omitempty"`
 
 	// 执行任务的结点，用于记录 job log
 	runOn    string
@@ -115,19 +101,23 @@ type JobRule struct {
 type locker struct {
 	kind  int
 	ttl   int64
-	lID   client.LeaseID
+	lock  Lock
 	timer *time.Timer
 	done  chan struct{}
 }
 
 func (l *locker) keepAlive() {
 	duration := time.Duration(l.ttl)*time.Second - 500*time.Millisecond
+	ctx := context.Background()
 	for {
 		select {
 		case <-l.done:
 			return
 		case <-l.timer.C:
-			if _, err := keepAliveOnce(l.lID); err != nil {
+			if l.lock == nil {
+				return
+			}
+			if err := l.lock.KeepAlive(ctx); err != nil {
 				log.Warnf("lock keep alive err: %s", err.Error())
 				return
 			}
@@ -145,8 +135,10 @@ func (l *locker) unlock() {
 	if l.timer != nil {
 		l.timer.Stop()
 	}
-	if _, err := revokeLease(l.lID); err != nil {
-		log.Warnf("unlock revoke err: %s", err.Error())
+	if l.lock != nil {
+		if err := l.lock.Unlock(context.Background()); err != nil {
+			log.Warnf("unlock err: %s", err.Error())
+		}
 	}
 }
 
@@ -274,23 +266,22 @@ func (c *Cmd) lock() *locker {
 		return nil
 	}
 
-	resp, err := grantLease(lk.ttl)
+	coord := DefaultCoordinator()
+	if coord == nil {
+		log.Infof("job[%s] didn't get a lock, err: %s", c.Key(), ErrNotInitialized.Error())
+		return nil
+	}
+
+	lock, ok, err := coord.Acquire(context.Background(), c.Job.ID, time.Duration(lk.ttl)*time.Second)
 	if err != nil {
 		log.Infof("job[%s] didn't get a lock, err: %s", c.Key(), err.Error())
 		return nil
 	}
-
-	ok, err := getLock(c.Job.ID, resp.ID)
-	if err != nil {
-		log.Infof("job[%s] didn't get a lock, err: %s", c.Key(), err.Error())
-		return nil
-	}
-
 	if !ok {
 		return nil
 	}
 
-	lk.lID = resp.ID
+	lk.lock = lock
 	if lk.kind == KindAlone {
 		// 同步创建 timer，避免 unlock 与 keepAlive 并发访问 timer 产生竞态。
 		lk.timer = time.NewTimer(time.Duration(lk.ttl)*time.Second - 500*time.Millisecond)
@@ -336,7 +327,7 @@ func (rule *JobRule) Valid() error {
 	return nil
 }
 
-// TODO: GetJob 没有检查 Job
+// GetJob 获取任务
 func GetJob(group, id string) (job *Job, err error) {
 	job, _, err = GetJobAndRev(group, id)
 	return
@@ -344,78 +335,68 @@ func GetJob(group, id string) (job *Job, err error) {
 
 // GetJobAndRev 通过 groupName 和 jobID 获取 Job 对象及其版本
 func GetJobAndRev(groupName, jobID string) (job *Job, rev int64, err error) {
-	resp, err := DefalutClient.Get(JobKey(groupName, jobID))
+	repo := DefaultRepository()
+	if repo == nil {
+		err = ErrNotInitialized
+		return
+	}
+	job, err = repo.Jobs.Get(context.Background(), groupName, jobID)
 	if err != nil {
 		return
 	}
-
-	// 如果没有找到对应的Job对象，则返回ErrNotFound错误。
-	if resp.Count == 0 {
-		err = ErrNotFound
-		return
-	}
-
-	// 解析并获取Job对象的版本号。
-	rev = resp.Kvs[0].ModRevision
-
-	// 将获取到的Job对象数据反序列化到job变量中。
-	if err = json.Unmarshal(resp.Kvs[0].Value, &job); err != nil {
-		return
-	}
-
-	// 分割并处理Job对象的命令字段。
-	job.splitCmd()
+	rev = job.Version
 	return
 }
 
-func DeleteJob(group, id string) (resp *client.DeleteResponse, err error) {
-	return DefalutClient.Delete(JobKey(group, id))
+func DeleteJob(group, id string) error {
+	repo := DefaultRepository()
+	if repo == nil {
+		return ErrNotInitialized
+	}
+	return repo.Jobs.Delete(context.Background(), group, id)
 }
 
 func GetJobs() (jobs map[string]*Job, err error) {
-	resp, err := DefalutClient.Get(conf.Config.Cmd, client.WithPrefix())
+	repo := DefaultRepository()
+	if repo == nil {
+		return nil, ErrNotInitialized
+	}
+	list, err := repo.Jobs.List(context.Background(), "")
 	if err != nil {
-		return
+		return nil, err
 	}
-
-	count := len(resp.Kvs)
-	jobs = make(map[string]*Job, count)
-	if count == 0 {
-		return
-	}
-
-	for _, j := range resp.Kvs {
-		job := new(Job)
-		if e := json.Unmarshal(j.Value, job); e != nil {
-			log.Warnf("job[%s] umarshal err: %s", string(j.Key), e.Error())
-			continue
-		}
-
-		if err := job.Valid(); err != nil {
-			log.Warnf("job[%s] is invalid: %s", string(j.Key), err.Error())
-			continue
-		}
-
-		job.alone()
+	jobs = make(map[string]*Job, len(list))
+	for _, job := range list {
 		jobs[job.ID] = job
 	}
-	return
+	return jobs, nil
 }
 
-func WatchJobs() client.WatchChan {
-	return DefalutClient.Watch(conf.Config.Cmd, client.WithPrefix())
+// WatchJobs 监听所有任务变更。
+func WatchJobs(ctx context.Context) (<-chan JobEvent, error) {
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return nil, ErrNotInitialized
+	}
+	return coord.WatchJobs(ctx)
+}
+
+func parseJobValue(key, value []byte, version int64) (*Job, error) {
+	job := new(Job)
+	if err := json.Unmarshal(value, job); err != nil {
+		return nil, fmt.Errorf("job[%s] umarshal err: %s", string(key), err.Error())
+	}
+	job.Version = version
+
+	if err := job.Valid(); err != nil {
+		return nil, err
+	}
+	job.alone()
+	return job, nil
 }
 
 func GetJobFromKv(key, value []byte) (job *Job, err error) {
-	job = new(Job)
-	if err = json.Unmarshal(value, job); err != nil {
-		err = fmt.Errorf("job[%s] umarshal err: %s", string(key), err.Error())
-		return
-	}
-
-	err = job.Valid()
-	job.alone()
-	return
+	return parseJobValue(key, value, 0)
 }
 
 func (j *Job) alone() {
@@ -530,7 +511,7 @@ func (j *Job) RunWithRecovery() {
 	j.Run()
 }
 
-// 从 etcd 的 key 中取 id
+// 从路径 key 中取 id
 func GetIDFromKey(key string) string {
 	_, after, ok := strings.CutLast(key, "/")
 	if !ok {
@@ -595,7 +576,7 @@ func (j *Job) Check() error {
 	return j.Valid()
 }
 
-// 执行结果写入 mongoDB
+// 执行结果写入日志仓储
 func (j *Job) Success(t time.Time, out string) {
 	createJobLog(j, t, out, true)
 }
@@ -624,14 +605,13 @@ func (j *Job) Notify(t time.Time, msg string) {
 		To:      j.To,
 	}
 
-	data, err := json.Marshal(m)
-	if err != nil {
-		log.Warnf("job[%s] send notice fail, err: %s", j.Key(), err.Error())
+	coord := DefaultCoordinator()
+	if coord == nil {
+		log.Warnf("job[%s] send notice fail, err: %s", j.Key(), ErrNotInitialized.Error())
 		return
 	}
 
-	_, err = DefalutClient.Put(conf.Config.Noticer+"/"+j.runOn, string(data))
-	if err != nil {
+	if err := coord.Notify(context.Background(), j.runOn, &m); err != nil {
 		log.Warnf("job[%s] send notice fail, err: %s", j.Key(), err.Error())
 		return
 	}
@@ -706,7 +686,7 @@ func (j *Job) Valid() error {
 	}
 
 	security := conf.Config.Security
-	if !security.Open {
+	if security == nil || !security.Open {
 		return nil
 	}
 

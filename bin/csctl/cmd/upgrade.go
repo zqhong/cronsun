@@ -1,22 +1,13 @@
 package cmd
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
-	clientv3 "go.etcd.io/etcd/client/v3"
-	mgo "gopkg.in/mgo.v2"
-	"gopkg.in/mgo.v2/bson"
 
 	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/conf"
-)
-
-const (
-	mongoSetOp   = "$set"
-	mongoNodeKey = "node"
 )
 
 var prever string
@@ -46,9 +37,7 @@ var UpgradeCmd = &cobra.Command{
 
 		if prever < "0.3.1" {
 			fmt.Println("upgrading data to version 0.3.1")
-			if upgradeTo031(nodesByID) {
-				return
-			}
+			upgradeTo031(nodesByID)
 		}
 	},
 }
@@ -56,7 +45,7 @@ var UpgradeCmd = &cobra.Command{
 func getIPMapper(ea *ExitAction, prever string) map[string]*cronsun.Node {
 	nodes, err := cronsun.GetNodes()
 	if err != nil {
-		ea.Exitf("failed to fetch nodes from MongoDB: %s", err.Error())
+		ea.Exitf("failed to fetch nodes: %s", err.Error())
 	}
 
 	ipMapper := make(map[string]*cronsun.Node, len(nodes))
@@ -75,8 +64,19 @@ func getIPMapper(ea *ExitAction, prever string) map[string]*cronsun.Node {
 	return ipMapper
 }
 
+func defaultUpgradeRepo(ea *ExitAction) *cronsun.Repository {
+	repo := cronsun.DefaultRepository()
+	if repo == nil || repo.Jobs == nil || repo.Groups == nil || repo.JobLogs == nil {
+		ea.Exitf("upgrade failed: %s", cronsun.ErrNotInitialized.Error())
+	}
+	return repo
+}
+
 // upgradeTo030 can be run many times
-func upgradeTo030(ea *ExitAction, nodesByID map[string]*cronsun.Node) (shouldStop bool) {
+func upgradeTo030(ea *ExitAction, nodesByID map[string]*cronsun.Node) bool {
+	repo := defaultUpgradeRepo(ea)
+	ctx := context.Background()
+
 	replaceIDs := func(list []string) {
 		for i := range list {
 			if node, ok := nodesByID[list[i]]; ok {
@@ -86,119 +86,69 @@ func upgradeTo030(ea *ExitAction, nodesByID map[string]*cronsun.Node) (shouldSto
 	}
 
 	// update job data
-	gresp, err := cronsun.DefalutClient.Get(conf.Config.Cmd, clientv3.WithPrefix())
+	jobs, err := repo.Jobs.List(ctx, "")
 	ea.ExitOnErr(err)
 
-	total := len(gresp.Kvs)
+	total := len(jobs)
 	upgraded := 0
-	for i := range gresp.Kvs {
-		job := cronsun.Job{}
-		err = json.Unmarshal(gresp.Kvs[i].Value, &job)
-		if err != nil {
-			fmt.Printf("[Error] failed to decode job(%s) data: %s\n", string(gresp.Kvs[i].Key), err.Error())
-			continue
-		}
-
+	for _, job := range jobs {
 		for _, rule := range job.Rules {
 			replaceIDs(rule.ExcludeNodeIDs)
 			replaceIDs(rule.NodeIDs)
 		}
 
-		d, err := json.Marshal(&job)
-		if err != nil {
-			fmt.Printf("[Error] failed to encode job(%s) data: %s\n", string(gresp.Kvs[i].Key), err.Error())
-			continue
-		}
-
-		_, err = cronsun.DefalutClient.Put(job.Key(), string(d))
-		if err != nil {
-			fmt.Printf("[Warn] failed to restore job(%s) data: %s\n", string(gresp.Kvs[i].Key), err.Error())
+		if err := repo.Jobs.Put(ctx, job); err != nil {
+			fmt.Printf("[Warn] failed to restore job(%s/%s) data: %s\n", job.Group, job.ID, err.Error())
 			continue
 		}
 		upgraded++
-	}
-	if total != upgraded {
-		shouldStop = true
 	}
 	fmt.Printf("%d of %d jobs has been upgraded.\n", upgraded, total)
 
 	// migrate node group data
 	nodeGroups, err := cronsun.GetNodeGroups()
-	if err != nil {
-		ea.Exitf("[Error] failed to get node group datas: ", err.Error())
-	}
+	ea.ExitOnErr(err)
 
 	total = len(nodeGroups)
 	upgraded = 0
-	for i := range nodeGroups {
-		replaceIDs(nodeGroups[i].NodeIDs)
-		if _, err = nodeGroups[i].Put(0); err != nil {
-			fmt.Printf("[Warn] failed to restore node group(id: %s, name: %s) data: %s\n", nodeGroups[i].ID, nodeGroups[i].Name, err.Error())
+	for _, group := range nodeGroups {
+		replaceIDs(group.NodeIDs)
+		if err := repo.Groups.Put(ctx, group); err != nil {
+			fmt.Printf("[Warn] failed to restore node group(id: %s, name: %s) data: %s\n", group.ID, group.Name, err.Error())
 			continue
 		}
 		upgraded++
 	}
-	if total != upgraded {
-		shouldStop = true
-	}
 	fmt.Printf("%d of %d node group has been upgraded.\n", upgraded, total)
 
 	// upgrade logs
-	_ = cronsun.GetDb().WithC(cronsun.CollJobLog, func(c *mgo.Collection) error {
-		for ip, node := range nodesByID {
-			_, err = c.UpdateAll(bson.M{mongoNodeKey: ip}, bson.M{mongoSetOp: bson.M{mongoNodeKey: node.ID, "hostname": node.Hostname}})
-			if err != nil {
-				fmt.Println("failed to upgrade job logs: ", err.Error())
-				break
-			}
+	for ip, node := range nodesByID {
+		err = repo.JobLogs.UpdateNodeRefs(ctx, cronsun.LogNodeRefUpdate{
+			OldNodeID: ip,
+			NewNodeID: node.ID,
+			Hostname:  node.Hostname,
+		})
+		if err != nil {
+			fmt.Println("failed to upgrade job logs: ", err.Error())
 		}
-		shouldStop = true
-		return err
-	})
-
-	// upgrade logs
-	_ = cronsun.GetDb().WithC(cronsun.CollJobLatestLog, func(c *mgo.Collection) error {
-		for ip, node := range nodesByID {
-			_, err = c.UpdateAll(bson.M{mongoNodeKey: ip}, bson.M{mongoSetOp: bson.M{mongoNodeKey: node.ID, "hostname": node.Hostname}})
-			if err != nil {
-				fmt.Println("failed to upgrade job latest logs: ", err.Error())
-				break
-			}
-		}
-		shouldStop = true
-		return err
-	})
-
-	return
+	}
+	return true
 }
 
 // upgradeTo031 can be run many times
-func upgradeTo031(nodesByID map[string]*cronsun.Node) (shouldStop bool) {
-	// upgrade logs
-	var err error
-	_ = cronsun.GetDb().WithC(cronsun.CollJobLog, func(c *mgo.Collection) error {
-		for _, node := range nodesByID {
-			_, err = c.UpdateAll(bson.M{mongoNodeKey: node.ID}, bson.M{mongoSetOp: bson.M{"ip": node.IP}})
-			if err != nil {
-				fmt.Println("failed to upgrade job logs: ", err.Error())
-				break
-			}
+func upgradeTo031(nodesByID map[string]*cronsun.Node) {
+	repo := cronsun.DefaultRepository()
+	if repo == nil || repo.JobLogs == nil {
+		fmt.Println("failed to upgrade job logs: ", cronsun.ErrNotInitialized.Error())
+		return
+	}
+	ctx := context.Background()
+	for _, node := range nodesByID {
+		if err := repo.JobLogs.UpdateNodeRefs(ctx, cronsun.LogNodeRefUpdate{
+			OldNodeID: node.ID,
+			IP:        node.IP,
+		}); err != nil {
+			fmt.Println("failed to upgrade job logs: ", err.Error())
 		}
-		shouldStop = true
-		return err
-	})
-
-	_ = cronsun.GetDb().WithC(cronsun.CollJobLatestLog, func(c *mgo.Collection) error {
-		for _, node := range nodesByID {
-			_, err = c.UpdateAll(bson.M{mongoNodeKey: node.ID}, bson.M{mongoSetOp: bson.M{"ip": node.IP}})
-			if err != nil {
-				fmt.Println("failed to upgrade job latest logs: ", err.Error())
-				break
-			}
-		}
-		shouldStop = true
-		return err
-	})
-
-	return
+	}
 }

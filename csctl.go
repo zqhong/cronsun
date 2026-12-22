@@ -1,12 +1,8 @@
 package cronsun
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
-
-	client "go.etcd.io/etcd/client/v3"
-
-	"github.com/shunfei/cronsun/conf"
 )
 
 const (
@@ -16,11 +12,13 @@ const (
 	NodeCmdMax
 )
 
+const unknownName = "unknown"
+
 var (
 	ErrInvalidNodeCmd = errors.New("invalid node command")
 
 	NodeCmds = []string{
-		"unknown",
+		unknownName,
 		"rmold",
 		"sync",
 	}
@@ -30,7 +28,7 @@ type NodeCmd int
 
 func (cmd NodeCmd) String() string {
 	if NodeCmdMax <= cmd || cmd <= NodeCmdUnknown {
-		return "unknown"
+		return unknownName
 	}
 	return NodeCmds[cmd]
 }
@@ -56,18 +54,21 @@ type CsctlCmd struct {
 // 执行 csctl 发送的命令
 // 注册到 /cronsun/csctl/<cmd>
 func PutCsctl(cmd *CsctlCmd) error {
-	if NodeCmdMax <= cmd.Cmd || cmd.Cmd <= NodeCmdUnknown {
+	if cmd == nil || NodeCmdMax <= cmd.Cmd || cmd.Cmd <= NodeCmdUnknown {
 		return ErrInvalidNodeCmd
 	}
-
-	params, err := json.Marshal(cmd)
-	if err != nil {
-		return err
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return ErrNotInitialized
 	}
-	_, err = DefalutClient.Put(conf.Config.Csctl+NodeCmds[cmd.Cmd], string(params))
-	return err
+	return coord.PutCsctl(context.Background(), cmd)
 }
 
-func WatchCsctl() client.WatchChan {
-	return DefalutClient.Watch(conf.Config.Csctl, client.WithPrefix())
+// WatchCsctl 监听下发给节点的运维命令。
+func WatchCsctl(ctx context.Context) (<-chan CsctlEvent, error) {
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return nil, ErrNotInitialized
+	}
+	return coord.WatchCsctl(ctx)
 }

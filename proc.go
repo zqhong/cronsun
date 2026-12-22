@@ -1,6 +1,7 @@
 package cronsun
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,15 +9,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	client "go.etcd.io/etcd/client/v3"
-
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
 )
 
 var lID *leaseID
 
-// 维持 lease id 服务
+// 维持 lease 服务
 func StartProc() error {
 	lID = &leaseID{
 		ttl:  conf.Config.ProcTTL,
@@ -34,7 +33,7 @@ func StartProc() error {
 }
 
 func Reload(i any) {
-	if lID.ttl == conf.Config.ProcTTL {
+	if lID == nil || lID.ttl == conf.Config.ProcTTL {
 		return
 	}
 
@@ -51,46 +50,55 @@ func Reload(i any) {
 }
 
 func Exit(i any) {
-	if lID.done != nil {
+	if lID != nil && lID.done != nil {
 		close(lID.done)
 	}
 }
 
 type leaseID struct {
-	ttl int64
-	ID  client.LeaseID
-	lk  *sync.RWMutex
+	ttl   int64
+	lease Lease
+	lk    *sync.RWMutex
 
 	done chan struct{}
 }
 
-func (l *leaseID) get() client.LeaseID {
+func (l *leaseID) get() Lease {
 	if l.ttl == 0 {
-		return -1
+		return nil
 	}
 
 	l.lk.RLock()
-	id := l.ID
+	lease := l.lease
 	l.lk.RUnlock()
-	return id
+	return lease
+}
+
+func (l *leaseID) setLease(lease Lease) {
+	l.lk.Lock()
+	l.lease = lease
+	l.lk.Unlock()
 }
 
 func (l *leaseID) set() error {
-	id := client.LeaseID(-1)
-	resp, err := DefalutClient.Grant(l.ttl + 2)
-	if err == nil {
-		id = resp.ID
+	l.setLease(nil)
+
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return ErrNotInitialized
 	}
 
-	l.lk.Lock()
-	l.ID = id
-	l.lk.Unlock()
+	lease, err := coord.GrantLease(context.Background(), time.Duration(l.ttl+2)*time.Second)
+	if err == nil {
+		l.setLease(lease)
+	}
 	return err
 }
 
 func (l *leaseID) keepAlive() {
 	duration := time.Duration(l.ttl) * time.Second
 	timer := time.NewTimer(duration)
+	defer timer.Stop()
 	for {
 		select {
 		case <-l.done:
@@ -100,21 +108,20 @@ func (l *leaseID) keepAlive() {
 				return
 			}
 
-			id := l.get()
-			if id > 0 {
-				_, err := DefalutClient.KeepAliveOnce(l.ID)
-				if err == nil {
+			lease := l.get()
+			if lease != nil {
+				if err := lease.KeepAlive(context.Background()); err == nil {
 					timer.Reset(duration)
 					continue
+				} else { //nolint:revive // 在错误分支保留 err 以便日志输出
+					log.Warnf("proc lease keepAlive err: %s, try to reset...", err.Error())
 				}
-
-				log.Warnf("proc lease id[%x] keepAlive err: %s, try to reset...", id, err.Error())
 			}
 
 			if err := l.set(); err != nil {
 				log.Warnf("proc lease id set err: %s, try to reset after %d seconds...", err.Error(), l.ttl)
 			} else {
-				log.Infof("proc set lease id[%x] success", l.get())
+				log.Infof("proc set lease success")
 			}
 			timer.Reset(duration)
 		}
@@ -177,16 +184,15 @@ func (p *Process) Val() (string, error) {
 
 // 获取节点正在执行任务的数量
 func (j *Job) CountRunning() (int64, error) {
-	resp, err := DefalutClient.Get(conf.Config.Proc+j.runOn+"/"+j.Group+"/"+j.ID, client.WithPrefix(), client.WithCountOnly())
-	if err != nil {
-		return 0, err
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return 0, ErrNotInitialized
 	}
-
-	return resp.Count, nil
+	return coord.CountRunning(context.Background(), j.runOn, j.Group, j.ID)
 }
 
 // put 出错也进行 del 操作
-// 有可能某种原因，put 命令已经发送到 etcd server
+// 有可能某种原因，put 命令已经发送到存储层
 // 目前已知的 deadline 会出现此情况
 func (p *Process) put() (err error) {
 	if p.running.Load() != 1 {
@@ -197,19 +203,16 @@ func (p *Process) put() (err error) {
 		return
 	}
 
-	id := lID.get()
-	val, err := p.Val()
-	if err != nil {
-		return err
-	}
-	if id < 0 {
-		if _, err = DefalutClient.Put(p.Key(), val); err != nil {
-			return
-		}
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return ErrNotInitialized
 	}
 
-	_, err = DefalutClient.Put(p.Key(), val, client.WithLease(id))
-	return
+	var lease Lease
+	if lID != nil {
+		lease = lID.get()
+	}
+	return coord.PutProc(context.Background(), p, lease)
 }
 
 func (p *Process) del() error {
@@ -217,8 +220,11 @@ func (p *Process) del() error {
 		return nil
 	}
 
-	_, err := DefalutClient.Delete(p.Key())
-	return err
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return ErrNotInitialized
+	}
+	return coord.DeleteProc(context.Background(), p)
 }
 
 func (p *Process) Start() {
@@ -268,6 +274,10 @@ func (p *Process) Stop() {
 	}
 }
 
-func WatchProcs(nid string) client.WatchChan {
-	return DefalutClient.Watch(conf.Config.Proc+nid, client.WithPrefix())
+func WatchProcs(ctx context.Context, nid string) (<-chan ProcEvent, error) {
+	coord := DefaultCoordinator()
+	if coord == nil {
+		return nil, ErrNotInitialized
+	}
+	return coord.WatchProcs(ctx, nid)
 }

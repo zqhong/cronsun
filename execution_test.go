@@ -1,6 +1,7 @@
 package cronsun
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun/conf"
 )
@@ -162,62 +162,83 @@ func TestJobRunWithRecovery(t *testing.T) {
 	})
 }
 
-type lockRecorder struct {
+type fakeLock struct {
 	mu sync.Mutex
 
-	leaseID      client.LeaseID
-	grantTTLs    []int64
-	grantErr     error
-	lockKeys     []string
-	lockOK       bool
-	lockErr      error
-	revokedIDs   []client.LeaseID
-	revokeErr    error
-	keepAliveID  []client.LeaseID
+	key          string
+	ttl          time.Duration
+	keepAlives   int
 	keepAliveErr error
+	unlockCalls  int
+	unlockErr    error
 }
 
-func installLockStubs(t *testing.T, rec *lockRecorder) {
+func (l *fakeLock) KeepAlive(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keepAlives++
+	return l.keepAliveErr
+}
+
+func (l *fakeLock) Unlock(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.unlockCalls++
+	return l.unlockErr
+}
+
+type fakeLockCoordinator struct {
+	Coordinator // 仅覆盖锁相关方法，其余方法在测试中不会调用
+
+	mu sync.Mutex
+
+	acquireKeys  []string
+	acquireTTLs  []time.Duration
+	acquireErr   error
+	lockOK       bool
+	keepAliveErr error
+	unlockErr    error
+	locks        []*fakeLock
+}
+
+func newFakeLockCoordinator() *fakeLockCoordinator {
+	return &fakeLockCoordinator{lockOK: true}
+}
+
+func (c *fakeLockCoordinator) Acquire(ctx context.Context, key string, ttl time.Duration) (Lock, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.acquireKeys = append(c.acquireKeys, key)
+	c.acquireTTLs = append(c.acquireTTLs, ttl)
+	if c.acquireErr != nil {
+		return nil, false, c.acquireErr
+	}
+	if !c.lockOK {
+		return nil, false, nil
+	}
+	l := &fakeLock{
+		key:          key,
+		ttl:          ttl,
+		keepAliveErr: c.keepAliveErr,
+		unlockErr:    c.unlockErr,
+	}
+	c.locks = append(c.locks, l)
+	return l, true, nil
+}
+
+func (c *fakeLockCoordinator) firstLock(t *testing.T) *fakeLock {
 	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	require.Len(t, c.locks, 1)
+	return c.locks[0]
+}
 
-	oldGrant, oldGetLock, oldRevoke, oldKeepAlive := grantLease, getLock, revokeLease, keepAliveOnce
-	t.Cleanup(func() {
-		grantLease, getLock, revokeLease, keepAliveOnce = oldGrant, oldGetLock, oldRevoke, oldKeepAlive
-	})
-
-	grantLease = func(ttl int64) (*client.LeaseGrantResponse, error) {
-		rec.mu.Lock()
-		defer rec.mu.Unlock()
-		rec.grantTTLs = append(rec.grantTTLs, ttl)
-		if rec.grantErr != nil {
-			return nil, rec.grantErr
-		}
-		return &client.LeaseGrantResponse{ID: rec.leaseID, TTL: ttl}, nil
-	}
-
-	getLock = func(key string, id client.LeaseID) (bool, error) {
-		rec.mu.Lock()
-		defer rec.mu.Unlock()
-		rec.lockKeys = append(rec.lockKeys, key)
-		return rec.lockOK, rec.lockErr
-	}
-
-	revokeLease = func(id client.LeaseID) (*client.LeaseRevokeResponse, error) {
-		rec.mu.Lock()
-		defer rec.mu.Unlock()
-		rec.revokedIDs = append(rec.revokedIDs, id)
-		return &client.LeaseRevokeResponse{}, rec.revokeErr
-	}
-
-	keepAliveOnce = func(id client.LeaseID) (*client.LeaseKeepAliveResponse, error) {
-		rec.mu.Lock()
-		defer rec.mu.Unlock()
-		rec.keepAliveID = append(rec.keepAliveID, id)
-		if rec.keepAliveErr != nil {
-			return nil, rec.keepAliveErr
-		}
-		return &client.LeaseKeepAliveResponse{ID: id, TTL: 2}, nil
-	}
+func installFakeCoordinator(t *testing.T, coord Coordinator) {
+	t.Helper()
+	old := DefaultCoordinator()
+	SetCoordinator(coord)
+	t.Cleanup(func() { SetCoordinator(old) })
 }
 
 func newLockedCmd(t *testing.T, job *Job, kind int) *Cmd {
@@ -240,8 +261,8 @@ func TestCmdRun(t *testing.T) {
 
 	t.Run("common job executes without lock", func(t *testing.T) {
 		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 7, lockOK: true}
-		installLockStubs(t, rec)
+		coord := newFakeLockCoordinator()
+		installFakeCoordinator(t, coord)
 
 		job := newExecJob("echo cmd-ok")
 		cmd := newLockedCmd(t, job, KindCommon)
@@ -250,9 +271,7 @@ func TestCmdRun(t *testing.T) {
 		require.Len(t, *records, 1)
 		assert.True(t, (*records)[0].success)
 		assert.Contains(t, (*records)[0].msg, "cmd-ok")
-		assert.Empty(t, rec.grantTTLs)
-		assert.Empty(t, rec.lockKeys)
-		assert.Empty(t, rec.revokedIDs)
+		assert.Empty(t, coord.acquireKeys)
 	})
 
 	t.Run("parallel limit exceeded skips execution", func(t *testing.T) {
@@ -363,8 +382,8 @@ func TestCmdRun(t *testing.T) {
 
 	t.Run("invalid schedule skips locked job", func(t *testing.T) {
 		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 7, lockOK: true}
-		installLockStubs(t, rec)
+		coord := newFakeLockCoordinator()
+		installFakeCoordinator(t, coord)
 
 		job := newExecJob("true")
 		job.Kind = KindAlone
@@ -375,60 +394,43 @@ func TestCmdRun(t *testing.T) {
 		cmd.Run()
 
 		assert.Empty(t, *records)
-		assert.Empty(t, rec.grantTTLs)
-		assert.Empty(t, rec.lockKeys)
-		assert.Empty(t, rec.revokedIDs)
+		assert.Empty(t, coord.acquireKeys)
 	})
 
-	t.Run("grant error skips execution", func(t *testing.T) {
+	t.Run("acquire error skips execution", func(t *testing.T) {
 		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 7, grantErr: errors.New("etcd unavailable"), lockOK: true}
-		installLockStubs(t, rec)
+		coord := newFakeLockCoordinator()
+		coord.acquireErr = errors.New("etcd unavailable")
+		installFakeCoordinator(t, coord)
 
 		job := newExecJob("true")
 		cmd := newLockedCmd(t, job, KindAlone)
 		cmd.Run()
 
 		assert.Empty(t, *records)
-		assert.Len(t, rec.grantTTLs, 1)
-		assert.Empty(t, rec.lockKeys)
-		assert.Empty(t, rec.revokedIDs)
-	})
-
-	t.Run("lock acquisition error skips execution", func(t *testing.T) {
-		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 7, lockErr: errors.New("txn failed")}
-		installLockStubs(t, rec)
-
-		job := newExecJob("true")
-		cmd := newLockedCmd(t, job, KindAlone)
-		cmd.Run()
-
-		assert.Empty(t, *records)
-		assert.Len(t, rec.grantTTLs, 1)
-		assert.Equal(t, []string{"job1"}, rec.lockKeys)
-		assert.Empty(t, rec.revokedIDs)
+		assert.Equal(t, []string{"job1"}, coord.acquireKeys)
+		assert.Empty(t, coord.locks)
 	})
 
 	t.Run("lock held elsewhere skips execution", func(t *testing.T) {
 		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 7, lockOK: false}
-		installLockStubs(t, rec)
+		coord := newFakeLockCoordinator()
+		coord.lockOK = false
+		installFakeCoordinator(t, coord)
 
 		job := newExecJob("true")
 		cmd := newLockedCmd(t, job, KindAlone)
 		cmd.Run()
 
 		assert.Empty(t, *records)
-		assert.Len(t, rec.grantTTLs, 1)
-		assert.Equal(t, []string{"job1"}, rec.lockKeys)
-		assert.Empty(t, rec.revokedIDs)
+		assert.Equal(t, []string{"job1"}, coord.acquireKeys)
+		assert.Empty(t, coord.locks)
 	})
 
-	t.Run("alone job acquires and revokes lock", func(t *testing.T) {
+	t.Run("alone job acquires and unlocks lock", func(t *testing.T) {
 		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 7, lockOK: true}
-		installLockStubs(t, rec)
+		coord := newFakeLockCoordinator()
+		installFakeCoordinator(t, coord)
 
 		job := newExecJob("true")
 		cmd := newLockedCmd(t, job, KindAlone)
@@ -436,16 +438,19 @@ func TestCmdRun(t *testing.T) {
 
 		require.Len(t, *records, 1)
 		assert.True(t, (*records)[0].success)
-		require.Len(t, rec.grantTTLs, 1)
-		assert.Equal(t, int64(2), rec.grantTTLs[0])
-		assert.Equal(t, []string{"job1"}, rec.lockKeys)
-		assert.Equal(t, []client.LeaseID{7}, rec.revokedIDs)
+		assert.Equal(t, []string{"job1"}, coord.acquireKeys)
+		require.Len(t, coord.acquireTTLs, 1)
+		assert.Equal(t, 2*time.Second, coord.acquireTTLs[0])
+
+		lock := coord.firstLock(t)
+		assert.Equal(t, 1, lock.unlockCalls)
+		assert.Equal(t, 0, lock.keepAlives)
 	})
 
 	t.Run("lock is held across retries", func(t *testing.T) {
 		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 9, lockOK: true}
-		installLockStubs(t, rec)
+		coord := newFakeLockCoordinator()
+		installFakeCoordinator(t, coord)
 
 		job := newExecJob("false")
 		job.Retry = 1
@@ -456,14 +461,15 @@ func TestCmdRun(t *testing.T) {
 		for i := range *records {
 			assert.False(t, (*records)[i].success)
 		}
-		assert.Len(t, rec.grantTTLs, 1)
-		assert.Equal(t, []client.LeaseID{9}, rec.revokedIDs)
+		assert.Len(t, coord.acquireKeys, 1)
+		lock := coord.firstLock(t)
+		assert.Equal(t, 1, lock.unlockCalls)
 	})
 
-	t.Run("interval job does not keep or revoke lock", func(t *testing.T) {
+	t.Run("interval job does not keep or unlock lock", func(t *testing.T) {
 		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 11, lockOK: true}
-		installLockStubs(t, rec)
+		coord := newFakeLockCoordinator()
+		installFakeCoordinator(t, coord)
 
 		job := newExecJob("true")
 		cmd := newLockedCmd(t, job, KindInterval)
@@ -471,17 +477,20 @@ func TestCmdRun(t *testing.T) {
 
 		require.Len(t, *records, 1)
 		assert.True(t, (*records)[0].success)
-		require.Len(t, rec.grantTTLs, 1)
-		assert.Equal(t, int64(1), rec.grantTTLs[0])
-		assert.Equal(t, []string{"job1"}, rec.lockKeys)
-		assert.Empty(t, rec.revokedIDs)
-		assert.Empty(t, rec.keepAliveID)
+		assert.Equal(t, []string{"job1"}, coord.acquireKeys)
+		require.Len(t, coord.acquireTTLs, 1)
+		assert.Equal(t, 1*time.Second, coord.acquireTTLs[0])
+
+		lock := coord.firstLock(t)
+		assert.Equal(t, 0, lock.unlockCalls)
+		assert.Equal(t, 0, lock.keepAlives)
 	})
 
-	t.Run("revoke error does not affect job result", func(t *testing.T) {
+	t.Run("unlock error does not affect job result", func(t *testing.T) {
 		records := stubJobLog(t)
-		rec := &lockRecorder{leaseID: 13, lockOK: true, revokeErr: errors.New("revoke failed")}
-		installLockStubs(t, rec)
+		coord := newFakeLockCoordinator()
+		coord.unlockErr = errors.New("revoke failed")
+		installFakeCoordinator(t, coord)
 
 		job := newExecJob("true")
 		cmd := newLockedCmd(t, job, KindAlone)
@@ -489,19 +498,18 @@ func TestCmdRun(t *testing.T) {
 
 		require.Len(t, *records, 1)
 		assert.True(t, (*records)[0].success)
-		assert.Equal(t, []client.LeaseID{13}, rec.revokedIDs)
+		lock := coord.firstLock(t)
+		assert.Equal(t, 1, lock.unlockCalls)
 	})
 }
 
 func TestLockerKeepAlive(t *testing.T) {
 	t.Run("refreshes lease periodically until done", func(t *testing.T) {
-		rec := &lockRecorder{leaseID: 5}
-		installLockStubs(t, rec)
-
+		lock := &fakeLock{key: "job1"}
 		lk := &locker{
 			kind:  KindAlone,
 			ttl:   1,
-			lID:   5,
+			lock:  lock,
 			timer: time.NewTimer(500 * time.Millisecond),
 			done:  make(chan struct{}),
 		}
@@ -512,9 +520,9 @@ func TestLockerKeepAlive(t *testing.T) {
 		}()
 
 		require.Eventually(t, func() bool {
-			rec.mu.Lock()
-			defer rec.mu.Unlock()
-			return len(rec.keepAliveID) >= 2
+			lock.mu.Lock()
+			defer lock.mu.Unlock()
+			return lock.keepAlives >= 2
 		}, 3*time.Second, 10*time.Millisecond)
 
 		close(lk.done)
@@ -524,23 +532,14 @@ func TestLockerKeepAlive(t *testing.T) {
 			t.Fatal("keepAlive did not stop after done closed")
 		}
 		lk.timer.Stop()
-
-		rec.mu.Lock()
-		defer rec.mu.Unlock()
-		assert.NotEmpty(t, rec.keepAliveID)
-		for _, id := range rec.keepAliveID {
-			assert.Equal(t, client.LeaseID(5), id)
-		}
 	})
 
 	t.Run("returns on keep alive error", func(t *testing.T) {
-		rec := &lockRecorder{leaseID: 5, keepAliveErr: errors.New("lease expired")}
-		installLockStubs(t, rec)
-
+		lock := &fakeLock{key: "job1", keepAliveErr: errors.New("lease expired")}
 		lk := &locker{
 			kind:  KindAlone,
 			ttl:   1,
-			lID:   5,
+			lock:  lock,
 			timer: time.NewTimer(500 * time.Millisecond),
 			done:  make(chan struct{}),
 		}
@@ -558,9 +557,9 @@ func TestLockerKeepAlive(t *testing.T) {
 		lk.timer.Stop()
 		close(lk.done)
 
-		rec.mu.Lock()
-		defer rec.mu.Unlock()
-		assert.Equal(t, []client.LeaseID{5}, rec.keepAliveID)
+		lock.mu.Lock()
+		defer lock.mu.Unlock()
+		assert.Equal(t, 1, lock.keepAlives)
 	})
 }
 

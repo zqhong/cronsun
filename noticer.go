@@ -2,6 +2,7 @@ package cronsun
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"time"
 
 	"github.com/go-gomail/gomail"
-	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
@@ -149,52 +149,54 @@ func StartNoticer(n Noticer) {
 	go n.Serve()
 	go monitorNodes(n)
 
-	rch := DefalutClient.Watch(conf.Config.Noticer, client.WithPrefix())
-	var err error
-	for wresp := range rch {
-		for _, ev := range wresp.Events {
-			switch {
-			case ev.IsCreate(), ev.IsModify():
-				msg := new(Message)
-				if err = json.Unmarshal(ev.Kv.Value, msg); err != nil {
-					log.Warnf("msg[%s] umarshal err: %s", string(ev.Kv.Value), err.Error())
-					continue
-				}
-
-				if len(conf.Config.Mail.To) > 0 {
-					msg.To = append(msg.To, conf.Config.Mail.To...)
-				}
-				n.Send(msg)
-			}
+	coord := DefaultCoordinator()
+	if coord == nil {
+		log.Warnf("start noticer err: %s", ErrNotInitialized.Error())
+		return
+	}
+	rch, err := coord.WatchNotices(context.Background())
+	if err != nil {
+		log.Warnf("watch notices err: %s", err.Error())
+		return
+	}
+	for msg := range rch {
+		if msg == nil {
+			continue
 		}
+		if len(conf.Config.Mail.To) > 0 {
+			msg.To = append(msg.To, conf.Config.Mail.To...)
+		}
+		n.Send(msg)
 	}
 }
 
 func monitorNodes(n Noticer) {
-	rch := WatchNode()
+	rch, err := WatchNode(context.Background())
+	if err != nil {
+		log.Errorf("watch node err: %s", err.Error())
+		return
+	}
 
-	for wresp := range rch {
-		for _, ev := range wresp.Events {
-			if ev.Type != client.EventTypeDelete {
-				continue
-			}
-			id := GetIDFromKey(string(ev.Kv.Key))
-			log.Errorf("cronnode DELETE event detected, node UUID: %s", id)
+	for ev := range rch {
+		if ev.Type != EventDelete {
+			continue
+		}
+		id := ev.ID
+		log.Errorf("cronnode DELETE event detected, node UUID: %s", id)
 
-			node, err := GetNodesByID(id)
-			if err != nil {
-				log.Warnf("failed to fetch node[%s] from mongodb: %s", id, err.Error())
-				continue
-			}
+		node, err := GetNodesByID(id)
+		if err != nil {
+			log.Warnf("failed to fetch node[%s] from node store: %s", id, err.Error())
+			continue
+		}
 
-			if node.Alived {
-				n.Send(&Message{
-					Subject: fmt.Sprintf("[Cronsun Warning] Node[%s] break away cluster at %s",
-						node.Hostname, time.Now().Format(time.RFC3339)),
-					Body: fmt.Sprintf("Cronsun Node breaked away cluster, this might happened when node crash or network problems.\nUUID: %s\nHostname: %s\nIP: %s\n", id, node.Hostname, node.IP),
-					To:   conf.Config.Mail.To,
-				})
-			}
+		if node.Alived {
+			n.Send(&Message{
+				Subject: fmt.Sprintf("[Cronsun Warning] Node[%s] break away cluster at %s",
+					node.Hostname, time.Now().Format(time.RFC3339)),
+				Body: fmt.Sprintf("Cronsun Node breaked away cluster, this might happened when node crash or network problems.\nUUID: %s\nHostname: %s\nIP: %s\n", id, node.Hostname, node.IP),
+				To:   conf.Config.Mail.To,
+			})
 		}
 	}
 }

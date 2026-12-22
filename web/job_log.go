@@ -8,25 +8,12 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
-	"gopkg.in/mgo.v2"
-	"gopkg.in/mgo.v2/bson"
 
 	"github.com/shunfei/cronsun"
 )
 
 func EnsureJobLogIndex() {
-	_ = cronsun.GetDb().WithC(cronsun.CollJobLog, func(c *mgo.Collection) error {
-		for _, idx := range []mgo.Index{
-			{Key: []string{"beginTime"}},
-			{Key: []string{"hostname"}},
-			{Key: []string{"ip"}},
-		} {
-			if err := c.EnsureIndex(idx); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	_ = cronsun.EnsureJobLogIndex()
 }
 
 type JobLog struct{}
@@ -39,35 +26,22 @@ func (jl *JobLog) GetDetail(ctx *Context) {
 		return
 	}
 
-	if !bson.IsObjectIdHex(id) {
-		outJSONWithCode(ctx.W, http.StatusBadRequest, "invalid ObjectId.")
-		return
-	}
-
-	logDetail, err := cronsun.GetJobLogByID(bson.ObjectIdHex(id))
+	logDetail, err := cronsun.GetJobLogByID(id)
 	if err != nil {
 		statusCode := http.StatusInternalServerError
-		if errors.Is(err, mgo.ErrNotFound) {
+		if errors.Is(err, cronsun.ErrNotFound) {
 			statusCode = http.StatusNotFound
 			err = nil
 		}
-		outJSONWithCode(ctx.W, statusCode, err)
+		if err != nil {
+			outJSONWithCode(ctx.W, statusCode, err.Error())
+		} else {
+			outJSONWithCode(ctx.W, statusCode, nil)
+		}
 		return
 	}
 
 	outJSON(ctx.W, logDetail)
-}
-
-func searchText(field string, keywords []string) (q []bson.M) {
-	for _, k := range keywords {
-		k = strings.TrimSpace(k)
-		if k == "" {
-			continue
-		}
-		q = append(q, bson.M{field: bson.M{"$regex": bson.RegEx{Pattern: k, Options: "i"}}})
-	}
-
-	return q
 }
 
 func (jl *JobLog) GetList(ctx *Context) {
@@ -80,34 +54,22 @@ func (jl *JobLog) GetList(ctx *Context) {
 	page := getPage(ctx.R.FormValue("page"))
 	failedOnly := ctx.R.FormValue("failedOnly") == "true"
 	pageSize := getPageSize(ctx.R.FormValue("pageSize"))
-	orderBy := "-beginTime"
 
-	query := bson.M{}
-	textSearch := make([]bson.M, 0, 2)
-	textSearch = append(textSearch, searchText("hostname", hostnames)...)
-	textSearch = append(textSearch, searchText("name", names)...)
-
-	if len(ips) > 0 {
-		query["ip"] = bson.M{"$in": ips}
-	}
-
-	if len(ids) > 0 {
-		query["jobId"] = bson.M{"$in": ids}
-	}
-
-	if !begin.IsZero() {
-		query["beginTime"] = bson.M{"$gte": begin}
+	filter := cronsun.JobLogFilter{
+		Hostnames:  hostnames,
+		Names:      names,
+		IPs:        ips,
+		JobIDs:     ids,
+		Begin:      begin,
+		FailedOnly: failedOnly,
 	}
 	if !end.IsZero() {
-		query["endTime"] = bson.M{"$lt": end.Add(time.Hour * 24)}
+		filter.EndExclusive = end.Add(time.Hour * 24)
 	}
-
-	if failedOnly {
-		query["success"] = false
-	}
-
-	if len(textSearch) > 0 {
-		query["$or"] = textSearch
+	opts := cronsun.LogListOptions{
+		Page:     page,
+		PageSize: pageSize,
+		Order:    cronsun.SortDesc,
 	}
 
 	var pager struct {
@@ -117,13 +79,15 @@ func (jl *JobLog) GetList(ctx *Context) {
 	var err error
 	if ctx.R.FormValue("latest") == "true" {
 		var latestLogList []*cronsun.JobLatestLog
-		latestLogList, pager.Total, err = cronsun.GetJobLatestLogList(query, page, pageSize, orderBy)
+		latestLogList, pager.Total, err = cronsun.GetJobLatestLogList(filter, opts)
 		for i := range latestLogList {
-			latestLogList[i].ID = bson.ObjectIdHex(latestLogList[i].RefLogID)
+			if latestLogList[i].ID == "" {
+				latestLogList[i].ID = latestLogList[i].RefLogID
+			}
 			pager.List = append(pager.List, &latestLogList[i].JobLog)
 		}
 	} else {
-		pager.List, pager.Total, err = cronsun.GetJobLogList(query, page, pageSize, orderBy)
+		pager.List, pager.Total, err = cronsun.GetJobLogList(filter, opts)
 	}
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())

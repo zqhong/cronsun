@@ -9,9 +9,6 @@ import (
 	"net/http"
 	"strings"
 
-	"gopkg.in/mgo.v2"
-	"gopkg.in/mgo.v2/bson"
-
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
@@ -22,7 +19,7 @@ func checkAuthBasicData() error {
 	if conf.Config.Web.Auth.Enabled {
 		log.Infof("Authentication enabled.")
 
-		list, err := cronsun.GetAccounts(bson.M{"role": cronsun.Administrator, "status": cronsun.UserActived})
+		list, err := cronsun.GetAccounts(cronsun.AccountQuery{Role: cronsun.Administrator, Status: cronsun.UserActived})
 		if err != nil {
 			return fmt.Errorf("failed to check available Administrators: %s", err.Error())
 		}
@@ -101,7 +98,7 @@ func (a *Authentication) GetAuthSession(ctx *Context) {
 
 	u, err := cronsun.GetAccountByEmail(email)
 	if err != nil {
-		if errors.Is(err, mgo.ErrNotFound) {
+		if errors.Is(err, cronsun.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusNotFound, "User ["+email+"] not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -134,7 +131,8 @@ func (a *Authentication) GetAuthSession(ctx *Context) {
 	authInfo.Role = u.Role
 	authInfo.Email = u.Email
 
-	if err = cronsun.UpdateAccount(bson.M{emailField: email}, bson.M{"session": ctx.Session.ID()}); err != nil {
+	sessionID := ctx.Session.ID()
+	if err = cronsun.UpdateAccount(email, cronsun.AccountUpdate{Session: &sessionID}); err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -177,7 +175,7 @@ func (a *Authentication) SetPassword(ctx *Context) {
 	email := ctx.Session.Email
 	u, err := cronsun.GetAccountByEmail(email)
 	if err != nil {
-		if errors.Is(err, mgo.ErrNotFound) {
+		if errors.Is(err, cronsun.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusNotFound, "User ["+email+"] not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -191,13 +189,14 @@ func (a *Authentication) SetPassword(ctx *Context) {
 	}
 
 	salt := genSalt()
-	update := bson.M{
-		"salt":     salt,
-		"password": encryptPassword(sp.NewPassword, salt),
+	password := encryptPassword(sp.NewPassword, salt)
+	update := cronsun.AccountUpdate{
+		Salt:     &salt,
+		Password: &password,
 	}
 
-	if err = cronsun.UpdateAccount(bson.M{emailField: email}, update); err != nil {
-		if errors.Is(err, mgo.ErrNotFound) {
+	if err = cronsun.UpdateAccount(email, update); err != nil {
+		if errors.Is(err, cronsun.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusBadRequest, "User ["+email+"] not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())

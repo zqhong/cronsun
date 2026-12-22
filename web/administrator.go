@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
-	mgo "gopkg.in/mgo.v2"
-	"gopkg.in/mgo.v2/bson"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/log"
@@ -38,7 +36,7 @@ type Account struct {
 }
 
 func (admin *Administrator) GetAccountList(ctx *Context) {
-	list, err := cronsun.GetAccounts(nil)
+	list, err := cronsun.GetAccounts(cronsun.AccountQuery{})
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
@@ -68,7 +66,7 @@ func (admin *Administrator) GetAccount(ctx *Context) {
 
 	u, err := cronsun.GetAccountByEmail(email)
 	if err != nil {
-		if errors.Is(err, mgo.ErrNotFound) {
+		if errors.Is(err, cronsun.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusNotFound, fmt.Sprintf("Email [%s] not found.", email))
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -180,7 +178,7 @@ func (admin *Administrator) UpdateAccount(ctx *Context) {
 
 	originAccount, err := cronsun.GetAccountByEmail(account.OriginEmail)
 	if err != nil {
-		if errors.Is(err, mgo.ErrNotFound) {
+		if errors.Is(err, cronsun.ErrNotFound) {
 			outJSONWithCode(ctx.W, http.StatusNotFound, "Email not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
@@ -193,31 +191,33 @@ func (admin *Administrator) UpdateAccount(ctx *Context) {
 		return
 	}
 
-	update := bson.M{}
+	var update cronsun.AccountUpdate
 	if !originAccount.Unchangeable {
-		update = bson.M{
-			"status": account.Status,
-			"role":   account.Role,
-		}
+		status := account.Status
+		role := account.Role
+		update.Status = &status
+		update.Role = &role
 	}
 
 	if account.Email != account.OriginEmail {
-		update[emailField] = account.Email
+		email := account.Email
+		update.Email = &email
 	}
 
 	account.Password = strings.TrimSpace(account.Password)
 	if account.Password != "" {
 		salt := genSalt()
-		update["salt"] = salt
-		update["password"] = encryptPassword(account.Password, salt)
+		password := encryptPassword(account.Password, salt)
+		update.Salt = &salt
+		update.Password = &password
 	}
 
-	if len(update) == 0 {
+	if update.Empty() {
 		outJSONWithCode(ctx.W, http.StatusOK, nil)
 		return
 	}
 
-	err = cronsun.UpdateAccount(bson.M{emailField: account.OriginEmail}, update)
+	err = cronsun.UpdateAccount(account.OriginEmail, update)
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, fmt.Sprintf("Failed to update user: %s.", err.Error()))
 		return

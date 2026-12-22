@@ -1,0 +1,238 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gorilla/mux"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/shunfei/cronsun"
+	"github.com/shunfei/cronsun/conf"
+)
+
+type webJobStore struct {
+	cronsun.JobStore
+
+	job       *cronsun.Job
+	jobs      []*cronsun.Job
+	updateVer int64
+	updated   *cronsun.Job
+	updateErr error
+	putCalled bool
+	deleted   []string
+}
+
+func (s *webJobStore) Get(ctx context.Context, group, id string) (*cronsun.Job, error) {
+	if s.job == nil {
+		return nil, cronsun.ErrNotFound
+	}
+	return s.job, nil
+}
+
+func (s *webJobStore) List(ctx context.Context, group string) ([]*cronsun.Job, error) {
+	return s.jobs, nil
+}
+
+func (s *webJobStore) Put(ctx context.Context, job *cronsun.Job) error {
+	s.putCalled = true
+	return nil
+}
+
+func (s *webJobStore) Update(ctx context.Context, job *cronsun.Job, version int64) error {
+	s.updateVer = version
+	s.updated = job
+	return s.updateErr
+}
+
+func (s *webJobStore) Delete(ctx context.Context, group, id string) error {
+	s.deleted = append(s.deleted, group+"/"+id)
+	return nil
+}
+
+type webGroupStore struct {
+	cronsun.GroupStore
+
+	groups       []*cronsun.Group
+	putCalled    bool
+	updateVer    int64
+	updated      *cronsun.Group
+	updateErr    error
+	deletedGroup []string
+}
+
+func (s *webGroupStore) List(ctx context.Context) ([]*cronsun.Group, error) {
+	return s.groups, nil
+}
+
+func (s *webGroupStore) Put(ctx context.Context, group *cronsun.Group) error {
+	s.putCalled = true
+	return nil
+}
+
+func (s *webGroupStore) Update(ctx context.Context, group *cronsun.Group, version int64) error {
+	s.updateVer = version
+	s.updated = group
+	return s.updateErr
+}
+
+func (s *webGroupStore) Delete(ctx context.Context, id string) error {
+	s.deletedGroup = append(s.deletedGroup, id)
+	return nil
+}
+
+func installWebRepository(t *testing.T, repo *cronsun.Repository) {
+	t.Helper()
+	old := cronsun.DefaultRepository()
+	cronsun.SetRepository(repo)
+	t.Cleanup(func() { cronsun.SetRepository(old) })
+}
+
+func TestUpdateJobStatusUsesOptimisticLock(t *testing.T) {
+	store := &webJobStore{
+		job: &cronsun.Job{ID: "j1", Group: "g1", Pause: false, Version: 5},
+	}
+	installWebRepository(t, &cronsun.Repository{Jobs: store})
+
+	job, err := (&Job{}).updateJobStatus("g1", "j1", true)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	assert.True(t, job.Pause)
+	assert.Equal(t, int64(5), store.updateVer)
+	assert.Same(t, store.job, store.updated)
+
+	// 状态未变化时不触发更新
+	store.updateVer = 0
+	job, err = (&Job{}).updateJobStatus("g1", "j1", true)
+	require.NoError(t, err)
+	assert.True(t, job.Pause)
+	assert.Equal(t, int64(0), store.updateVer)
+
+	// 版本冲突返回错误
+	store.job.Pause = false
+	store.updateErr = cronsun.ErrValueMayChanged
+	_, err = (&Job{}).updateJobStatus("g1", "j1", true)
+	assert.ErrorIs(t, err, cronsun.ErrValueMayChanged)
+}
+
+func TestUpdateGroupUsesOptimisticLock(t *testing.T) {
+	store := &webGroupStore{}
+	installWebRepository(t, &cronsun.Repository{Groups: store})
+
+	body := `{"id":"g1","name":"group","nids":["n1"],"version":3}`
+	req := httptest.NewRequest(http.MethodPut, "/v1/node/group", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	ctx := newContext(rec, req)
+	handler := &Node{}
+	handler.UpdateGroup(ctx)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, int64(3), store.updateVer)
+	require.NotNil(t, store.updated)
+	assert.Equal(t, "g1", store.updated.ID)
+	assert.Equal(t, []string{"n1"}, store.updated.NodeIDs)
+	assert.False(t, store.putCalled)
+
+	// 未携带版本号时走无条件 Put
+	body = `{"id":"g1","name":"group","nids":["n1"]}`
+	req = httptest.NewRequest(http.MethodPut, "/v1/node/group", strings.NewReader(body))
+	rec = httptest.NewRecorder()
+	handler.UpdateGroup(newContext(rec, req))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.True(t, store.putCalled)
+
+	// 版本冲突返回 400
+	store.updateErr = cronsun.ErrValueMayChanged
+	body = `{"id":"g1","name":"group","nids":["n1"],"version":3}`
+	req = httptest.NewRequest(http.MethodPut, "/v1/node/group", strings.NewReader(body))
+	rec = httptest.NewRecorder()
+	handler.UpdateGroup(newContext(rec, req))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestDeleteGroupUpdatesJobsWithVersion(t *testing.T) {
+	job := &cronsun.Job{
+		ID:      "j1",
+		Group:   "g1",
+		Version: 11,
+		Rules: []*cronsun.JobRule{
+			{ID: "r1", Timer: "* * * * * *", GroupIDs: []string{"g1", "g2"}},
+		},
+	}
+	jobStore := &webJobStore{jobs: []*cronsun.Job{job}}
+	groupStore := &webGroupStore{}
+	installWebRepository(t, &cronsun.Repository{Jobs: jobStore, Groups: groupStore})
+
+	req := httptest.NewRequest(http.MethodDelete, "/v1/node/group/g1", nil)
+	req = mux.SetURLVars(req, map[string]string{"id": "g1"})
+	rec := httptest.NewRecorder()
+	(&Node{}).DeleteGroup(newContext(rec, req))
+
+	require.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, []string{"g1"}, groupStore.deletedGroup)
+	require.Len(t, jobStore.updated.Rules, 1)
+	assert.Equal(t, []string{"g2"}, jobStore.updated.Rules[0].GroupIDs)
+	assert.Equal(t, int64(11), jobStore.updateVer)
+}
+
+func TestProcsFetchOptionsMatch(t *testing.T) {
+	proc := &cronsun.Process{
+		ID:     "1",
+		Group:  "g1",
+		JobID:  "j1",
+		NodeID: "n1",
+	}
+
+	assert.True(t, (&ProcFetchOptions{}).Match(proc))
+	assert.True(t, (&ProcFetchOptions{Groups: []string{"g1"}}).Match(proc))
+	assert.False(t, (&ProcFetchOptions{Groups: []string{"g2"}}).Match(proc))
+	assert.True(t, (&ProcFetchOptions{JobIDs: []string{"j1"}}).Match(proc))
+	assert.False(t, (&ProcFetchOptions{JobIDs: []string{"j2"}}).Match(proc))
+	assert.True(t, (&ProcFetchOptions{NodeIDs: []string{"n1"}}).Match(proc))
+	assert.False(t, (&ProcFetchOptions{NodeIDs: []string{"n2"}}).Match(proc))
+}
+
+func TestUpdateJobUsesVersion(t *testing.T) {
+	oldSecurity := conf.Config.Security
+	conf.Config.Security = &conf.Security{Open: false}
+	t.Cleanup(func() { conf.Config.Security = oldSecurity })
+
+	store := &webJobStore{}
+	installWebRepository(t, &cronsun.Repository{Jobs: store})
+
+	payload := map[string]any{
+		"id":       "j1",
+		"oldGroup": "default",
+		"name":     "job",
+		"group":    "default",
+		"cmd":      "echo hi",
+		"version":  5,
+		"rules":    []map[string]any{{"id": "r1", "timer": "* * * * * *"}},
+	}
+	body, err := json.Marshal(payload)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPut, "/v1/job", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	(&Job{}).UpdateJob(newContext(rec, req))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, int64(5), store.updateVer)
+	require.NotNil(t, store.updated)
+	assert.Equal(t, "j1", store.updated.ID)
+	assert.False(t, store.putCalled)
+
+	// 未携带版本号时沿用历史无条件写入行为
+	delete(payload, "version")
+	body, err = json.Marshal(payload)
+	require.NoError(t, err)
+	req = httptest.NewRequest(http.MethodPut, "/v1/job", strings.NewReader(string(body)))
+	rec = httptest.NewRecorder()
+	(&Job{}).UpdateJob(newContext(rec, req))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.True(t, store.putCalled)
+}
