@@ -6,11 +6,11 @@ import (
 	"errors"
 	"net/http"
 
-	client "github.com/coreos/etcd/clientv3"
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
 	"github.com/shunfei/cronsun/utils"
+	client "go.etcd.io/etcd/client/v3"
 )
 
 func init() {
@@ -64,8 +64,8 @@ func NewEtcdStore(cli *cronsun.Client, conf conf.SessionConfig) *EtcdStore {
 	}
 }
 
-func (this *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Session, err error) {
-	c, err := r.Cookie(this.conf.CookieName)
+func (s *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Session, err error) {
+	c, err := r.Cookie(s.conf.CookieName)
 	if err != nil && err != http.ErrNoCookie {
 		log.Infof("get cookie err: %s", err.Error())
 	} else {
@@ -73,7 +73,7 @@ func (this *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Sessio
 	}
 
 	sess = &Session{
-		m: this,
+		m: s,
 		storeData: storeData{
 			Data: make(map[interface{}]interface{}, 2),
 		},
@@ -82,12 +82,12 @@ func (this *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Sessio
 	if c == nil {
 		sess.key = utils.RandString(32, cookieCharacters...)
 		c = &http.Cookie{
-			Name:     this.conf.CookieName,
+			Name:     s.conf.CookieName,
 			Value:    sess.key,
 			Path:     "/",
 			HttpOnly: true,
 			Secure:   false,
-			MaxAge:   this.conf.Expiration,
+			MaxAge:   s.conf.Expiration,
 		}
 		http.SetCookie(w, c)
 		r.AddCookie(c)
@@ -96,7 +96,7 @@ func (this *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Sessio
 	}
 
 	sess.key = c.Value
-	resp, err := this.client.Get(this.storeKey(c.Value))
+	resp, err := s.client.Get(s.storeKey(c.Value))
 	if err != nil {
 		return
 	}
@@ -111,7 +111,7 @@ func (this *EtcdStore) Get(w http.ResponseWriter, r *http.Request) (sess *Sessio
 	return
 }
 
-func (this *EtcdStore) Store(sess *Session) (err error) {
+func (s *EtcdStore) Store(sess *Session) (err error) {
 	var buffer = bytes.NewBuffer(nil)
 	enc := gob.NewEncoder(buffer)
 	err = enc.Encode(sess.storeData)
@@ -120,33 +120,33 @@ func (this *EtcdStore) Store(sess *Session) (err error) {
 	}
 
 	if sess.leaseID == 0 {
-		lresp, err := this.client.Grant(int64(this.conf.Expiration))
+		lresp, err := s.client.Grant(int64(s.conf.Expiration))
 		if err != nil {
 			return errors.New("etcd create new lease faild: " + err.Error()) // err
 		}
 		sess.leaseID = lresp.ID
 	}
 
-	_, err = this.client.Put(this.storeKey(sess.key), buffer.String(), client.WithLease(sess.leaseID))
-	this.client.KeepAliveOnce(sess.leaseID)
+	_, err = s.client.Put(s.storeKey(sess.key), buffer.String(), client.WithLease(sess.leaseID))
+	_, _ = s.client.KeepAliveOnce(sess.leaseID)
 	return
 }
 
-func (this *EtcdStore) Destroy(w http.ResponseWriter, r *http.Request) {
-	c, err := r.Cookie(this.conf.CookieName)
+func (s *EtcdStore) Destroy(w http.ResponseWriter, r *http.Request) {
+	c, err := r.Cookie(s.conf.CookieName)
 	if err != nil || c == nil {
 		return
 	}
-	this.CleanSeesionData(c.Value)
+	s.CleanSeesionData(c.Value)
 }
 
-func (this *EtcdStore) CleanSeesionData(id string) {
-	_, err := this.client.Delete(this.storeKey(id))
+func (s *EtcdStore) CleanSeesionData(id string) {
+	_, err := s.client.Delete(s.storeKey(id))
 	if err != nil {
-		log.Errorf("Failed to remove session [%s] from etcd: %s", this.storeKey(id), err.Error())
+		log.Errorf("Failed to remove session [%s] from etcd: %s", s.storeKey(id), err.Error())
 	}
 }
 
-func (this *EtcdStore) storeKey(key string) string {
-	return this.conf.StorePrefixPath + key
+func (s *EtcdStore) storeKey(key string) string {
+	return s.conf.StorePrefixPath + key
 }

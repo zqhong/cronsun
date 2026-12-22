@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	v3 "github.com/coreos/etcd/clientv3"
 	"github.com/gorilla/mux"
+	v3 "go.etcd.io/etcd/client/v3"
 	"gopkg.in/mgo.v2/bson"
 
 	"github.com/shunfei/cronsun"
@@ -17,8 +17,6 @@ import (
 
 type Node struct{}
 
-var ngKeyDeepLen = len(conf.Config.Group)
-
 func (n *Node) UpdateGroup(ctx *Context) {
 	g := cronsun.Group{}
 	de := json.NewDecoder(ctx.R.Body)
@@ -27,7 +25,9 @@ func (n *Node) UpdateGroup(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
 	}
-	defer ctx.R.Body.Close()
+	defer func() {
+		_ = ctx.R.Body.Close()
+	}()
 
 	var successCode = http.StatusOK
 	g.ID = strings.TrimSpace(g.ID)

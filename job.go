@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	client "github.com/coreos/etcd/clientv3"
+	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/robfig/cron/v3"
 	"github.com/shunfei/cronsun/conf"
@@ -139,12 +139,12 @@ func (c *Cmd) GetID() string {
 
 func (c *Cmd) Run() {
 	// 同时执行任务数限制
-	if c.Job.limit() {
+	if c.limit() {
 		return
 	}
-	defer c.Job.unlimit()
+	defer c.unlimit()
 
-	if c.Job.Kind != KindCommon {
+	if c.Kind != KindCommon {
 		lk := c.lock()
 		if lk == nil {
 			return
@@ -152,18 +152,18 @@ func (c *Cmd) Run() {
 		defer lk.unlock()
 	}
 
-	if c.Job.Retry <= 0 {
+	if c.Retry <= 0 {
 		c.Job.Run()
 		return
 	}
 
-	for i := 0; i <= c.Job.Retry; i++ {
+	for i := 0; i <= c.Retry; i++ {
 		if c.Job.Run() {
 			return
 		}
 
-		if c.Job.Interval > 0 {
-			time.Sleep(time.Duration(c.Job.Interval) * time.Second)
+		if c.Interval > 0 {
+			time.Sleep(time.Duration(c.Interval) * time.Second)
 		}
 	}
 }
@@ -197,13 +197,13 @@ func (j *Job) Init(nodeID, hostname, ip string) {
 
 func (c *Cmd) lockTtl() int64 {
 	now := time.Now()
-	prev := c.JobRule.Schedule.Next(now)
+	prev := c.Schedule.Next(now)
 	ttl := int64(c.JobRule.Schedule.Next(prev).Sub(prev) / time.Second)
 	if ttl == 0 {
 		return 0
 	}
 
-	if c.Job.Kind == KindInterval {
+	if c.Kind == KindInterval {
 		ttl -= 2
 		if ttl > conf.Config.LockTtl {
 			ttl = conf.Config.LockTtl
@@ -214,8 +214,8 @@ func (c *Cmd) lockTtl() int64 {
 		return ttl
 	}
 
-	cost := c.Job.AvgTime / 1e3
-	if c.Job.AvgTime/1e3-cost*1e3 > 0 {
+	cost := c.AvgTime / 1e3
+	if c.AvgTime/1e3-cost*1e3 > 0 {
 		cost += 1
 	}
 	// 如果执行间隔时间不大于执行时间，把过期时间设置为执行时间的下限-1
@@ -238,7 +238,7 @@ func (c *Cmd) lockTtl() int64 {
 
 func (c *Cmd) newLock() *locker {
 	return &locker{
-		kind: c.Job.Kind,
+		kind: c.Kind,
 		ttl:  c.lockTtl(),
 		done: make(chan struct{}),
 	}
@@ -253,13 +253,13 @@ func (c *Cmd) lock() *locker {
 
 	resp, err := DefalutClient.Grant(lk.ttl)
 	if err != nil {
-		log.Infof("job[%s] didn't get a lock, err: %s", c.Job.Key(), err.Error())
+		log.Infof("job[%s] didn't get a lock, err: %s", c.Key(), err.Error())
 		return nil
 	}
 
 	ok, err := DefalutClient.GetLock(c.Job.ID, resp.ID)
 	if err != nil {
-		log.Infof("job[%s] didn't get a lock, err: %s", c.Job.Key(), err.Error())
+		log.Infof("job[%s] didn't get a lock, err: %s", c.Key(), err.Error())
 		return nil
 	}
 

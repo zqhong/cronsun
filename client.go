@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	client "github.com/coreos/etcd/clientv3"
+	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun/conf"
 )
@@ -120,7 +120,7 @@ func (c *Client) DelLock(key string) error {
 }
 
 func IsValidAsKeyPath(s string) bool {
-	return strings.IndexAny(s, "/\\") == -1
+	return !strings.ContainsAny(s, "/\\")
 }
 
 // etcdTimeoutContext return better error info

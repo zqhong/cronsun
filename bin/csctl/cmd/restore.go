@@ -35,7 +35,7 @@ var RestoreCmd = &cobra.Command{
 		r, err := zip.OpenReader(restoreFile)
 		ea.ExitOnErr(err)
 		ea.Defer = func() {
-			r.Close()
+			_ = r.Close()
 		}
 
 		restoreChan, wg := startRestoreProcess()
@@ -52,7 +52,7 @@ var RestoreCmd = &cobra.Command{
 			ea.ExitOnErr(err)
 
 			ea.ExitOnErr(restoreKvs(rc, keyPrefix, restoreChan, wg))
-			rc.Close()
+			_ = rc.Close()
 		}
 
 		wg.Wait()
@@ -71,7 +71,7 @@ var (
 	valBuf    = make([]byte, 1024)
 )
 
-func fixRead(r io.Reader, p []byte) (int, error)  {
+func fixRead(r io.Reader, p []byte) (int, error) {
 	valLen, readLen := len(p), 0
 	for readLen != valLen {
 		n, err := r.Read(p[readLen:])
@@ -82,7 +82,6 @@ func fixRead(r io.Reader, p []byte) (int, error)  {
 	}
 	return readLen, nil
 }
-
 
 func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.WaitGroup) error {
 	for {
@@ -98,13 +97,13 @@ func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.Wait
 		keyLen := binary.LittleEndian.Uint16(keyLenBuf)
 
 		// read key
-		if n, err = fixRead(r, keyBuf[:keyLen]); err != nil {
+		if _, err = fixRead(r, keyBuf[:keyLen]); err != nil {
 			return err
 		}
 		key := keyBuf[:keyLen]
 
 		// read length of value
-		if n, err = fixRead(r, valLenBuf); err != nil {
+		if _, err = fixRead(r, valLenBuf); err != nil {
 			return err
 		}
 		valLen := binary.LittleEndian.Uint32(valLenBuf)
@@ -113,7 +112,7 @@ func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.Wait
 		if len(valBuf) < int(valLen) {
 			valBuf = make([]byte, valLen*2)
 		}
-		if n, err = fixRead(r, valBuf[:valLen]); err != nil && err != io.EOF {
+		if _, err = fixRead(r, valBuf[:valLen]); err != nil && err != io.EOF {
 			return err
 		}
 		value := valBuf[:valLen]
@@ -129,7 +128,7 @@ func restoreKvs(r io.Reader, keyPrefix string, storeChan chan *kv, wg *sync.Wait
 }
 
 func startRestoreProcess() (chan *kv, *sync.WaitGroup) {
-	c := make(chan *kv, 0)
+	c := make(chan *kv)
 	wg := &sync.WaitGroup{}
 
 	const maxResries = 3

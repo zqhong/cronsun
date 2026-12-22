@@ -14,17 +14,16 @@ import (
 )
 
 func EnsureJobLogIndex() {
-	cronsun.GetDb().WithC(cronsun.Coll_JobLog, func(c *mgo.Collection) error {
-		c.EnsureIndex(mgo.Index{
-			Key: []string{"beginTime"},
-		})
-		c.EnsureIndex(mgo.Index{
-			Key: []string{"hostname"},
-		})
-		c.EnsureIndex(mgo.Index{
-			Key: []string{"ip"},
-		})
-
+	_ = cronsun.GetDb().WithC(cronsun.Coll_JobLog, func(c *mgo.Collection) error {
+		for _, idx := range []mgo.Index{
+			{Key: []string{"beginTime"}},
+			{Key: []string{"hostname"}},
+			{Key: []string{"ip"}},
+		} {
+			if err := c.EnsureIndex(idx); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
@@ -119,7 +118,7 @@ func (jl *JobLog) GetList(ctx *Context) {
 		var latestLogList []*cronsun.JobLatestLog
 		latestLogList, pager.Total, err = cronsun.GetJobLatestLogList(query, page, pageSize, orderBy)
 		for i := range latestLogList {
-			latestLogList[i].JobLog.Id = bson.ObjectIdHex(latestLogList[i].RefLogId)
+			latestLogList[i].Id = bson.ObjectIdHex(latestLogList[i].RefLogId)
 			pager.List = append(pager.List, &latestLogList[i].JobLog)
 		}
 	} else {

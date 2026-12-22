@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"time"
 
-	client "github.com/coreos/etcd/clientv3"
+	client "go.etcd.io/etcd/client/v3"
 	"gopkg.in/mgo.v2"
 	"gopkg.in/mgo.v2/bson"
 
@@ -159,6 +159,6 @@ func (n *Node) SyncToMgo() {
 
 // RmOldInfo remove old version(< 0.3.0) node info
 func (n *Node) RmOldInfo() {
-	RemoveNode(bson.M{"_id": n.IP})
-	DefalutClient.Delete(conf.Config.Node + n.IP)
+	_ = RemoveNode(bson.M{"_id": n.IP})
+	_, _ = DefalutClient.Delete(conf.Config.Node + n.IP)
 }

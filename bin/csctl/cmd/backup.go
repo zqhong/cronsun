@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/coreos/etcd/clientv3"
 	"github.com/spf13/cobra"
+	"go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
@@ -48,23 +48,23 @@ var BackupCmd = &cobra.Command{
 		f, err := os.OpenFile(name, os.O_TRUNC|os.O_CREATE|os.O_WRONLY, 0600)
 		ea.ExitOnErr(err)
 		ea.Defer = func() {
-			f.Close()
+			_ = f.Close()
 			if err != nil {
-				os.Remove(name)
+				_ = os.Remove(name)
 			}
 		}
 
 		var waitForStore = [][]string{
 			// [file name in  ZIP archive, key prefix in etcd]
-			[]string{"job", conf.Config.Cmd},
-			[]string{"node_group", conf.Config.Group},
+			{"job", conf.Config.Cmd},
+			{"node_group", conf.Config.Group},
 		}
 		zw := zip.NewWriter(f)
 
 		for i := range waitForStore {
 			zf, err := zw.Create(waitForStore[i][0])
 			ea.ExitOnErr(err)
-			storeKvs(zf, waitForStore[i][1])
+			ea.ExitOnErr(storeKvs(zf, waitForStore[i][1]))
 		}
 
 		ea.ExitOnErr(zw.Close())

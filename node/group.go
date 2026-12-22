@@ -47,23 +47,6 @@ func (l link) addJob(job *cronsun.Job) {
 	}
 }
 
-func (l link) del(gid, jid, rid string) {
-	js, ok := l[gid]
-	if !ok {
-		return
-	}
-
-	j, ok := js[jid]
-	if !ok {
-		return
-	}
-
-	delete(j.rules, rid)
-	if len(j.rules) == 0 {
-		delete(js, jid)
-	}
-}
-
 func (l link) delJob(job *cronsun.Job) {
 	for _, r := range job.Rules {
 		for _, gid := range r.GroupIDs {

@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/coreos/etcd/clientv3"
 	"github.com/gorilla/mux"
+	"go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
@@ -53,7 +53,7 @@ func (j *Job) ChangeJobStatus(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx.R.Body.Close()
+	_ = ctx.R.Body.Close()
 
 	vars := mux.Vars(ctx.R)
 	job, err = j.updateJobStatus(vars["group"], vars["id"], job.Pause)
@@ -97,7 +97,7 @@ func (j *Job) BatchChangeJobStatus(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx.R.Body.Close()
+	_ = ctx.R.Body.Close()
 
 	vars := mux.Vars(ctx.R)
 	op := vars["op"]
@@ -140,7 +140,7 @@ func (j *Job) UpdateJob(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx.R.Body.Close()
+	_ = ctx.R.Body.Close()
 
 	if err = job.Check(); err != nil {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())

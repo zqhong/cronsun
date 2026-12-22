@@ -17,14 +17,14 @@ func (n *Node) executCsctlCmd(key, value []byte) error {
 
 	if cronsun.NodeCmdMax <= cmd.Cmd || cmd.Cmd <= cronsun.NodeCmdUnknown {
 		log.Warnf("invalid csctl command[%s] value[%s], err: %s", string(key), string(value))
-		return cronsun.InvalidNodeCmdErr
+		return cronsun.ErrInvalidNodeCmd
 	}
 
 	switch cmd.Cmd {
 	case cronsun.NodeCmdRmOld:
-		n.Node.RmOldInfo()
+		n.RmOldInfo()
 	case cronsun.NodeCmdSync:
-		n.Node.SyncToMgo()
+		n.SyncToMgo()
 	}
 
 	log.Infof("%s execute csctl command[%s] success", n.String(), cmd.Cmd.String())

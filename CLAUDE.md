@@ -4,7 +4,8 @@
 
 - `make build`：编译 `cronnode`、`cronweb`、`csctl` 到 `dist/`
 - `make test` / `make test-race`：运行全部测试
-- `make vet`：静态检查
+- `make vet`：运行 `go vet` 静态检查
+- `make lint` / `make lint-fix`：运行 golangci-lint 检查 / 自动修复
 - `make ui`：构建前端并更新内嵌资源
 - `make release VERSION=vX.Y.Z`：打包发布
 - 单个测试：`go test ./... -run '^TestName$'`

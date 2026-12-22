@@ -31,13 +31,13 @@ func Init(baseConfFile string, watchConfiFile bool) (err error) {
 
 	// init etcd client
 	if DefalutClient, err = NewClient(conf.Config); err != nil {
-		return fmt.Errorf("Connect to ETCD %s failed: %s",
+		return fmt.Errorf("connect to ETCD %s failed: %s",
 			conf.Config.Etcd.Endpoints, err)
 	}
 
 	// init mongoDB
 	if mgoDB, err = db.NewMdb(conf.Config.Mgo); err != nil {
-		return fmt.Errorf("Connect to MongoDB %s failed: %s",
+		return fmt.Errorf("connect to MongoDB %s failed: %s",
 			conf.Config.Mgo.Hosts, err)
 	}
 

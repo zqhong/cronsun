@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/coreos/etcd/clientv3"
 	"github.com/spf13/cobra"
+	"go.etcd.io/etcd/client/v3"
 	mgo "gopkg.in/mgo.v2"
 	"gopkg.in/mgo.v2/bson"
 
@@ -139,7 +139,7 @@ func to_0_3_0(ea *ExitAction, nodesById map[string]*cronsun.Node) (shouldStop bo
 	fmt.Printf("%d of %d node group has been upgraded.\n", upgraded, total)
 
 	// upgrade logs
-	cronsun.GetDb().WithC(cronsun.Coll_JobLog, func(c *mgo.Collection) error {
+	_ = cronsun.GetDb().WithC(cronsun.Coll_JobLog, func(c *mgo.Collection) error {
 		for ip, node := range nodesById {
 			_, err = c.UpdateAll(bson.M{"node": ip}, bson.M{"$set": bson.M{"node": node.ID, "hostname": node.Hostname}})
 			if err != nil {
@@ -152,7 +152,7 @@ func to_0_3_0(ea *ExitAction, nodesById map[string]*cronsun.Node) (shouldStop bo
 	})
 
 	// upgrade logs
-	cronsun.GetDb().WithC(cronsun.Coll_JobLatestLog, func(c *mgo.Collection) error {
+	_ = cronsun.GetDb().WithC(cronsun.Coll_JobLatestLog, func(c *mgo.Collection) error {
 		for ip, node := range nodesById {
 			_, err = c.UpdateAll(bson.M{"node": ip}, bson.M{"$set": bson.M{"node": node.ID, "hostname": node.Hostname}})
 			if err != nil {
@@ -171,7 +171,7 @@ func to_0_3_0(ea *ExitAction, nodesById map[string]*cronsun.Node) (shouldStop bo
 func to_0_3_1(ea *ExitAction, nodesById map[string]*cronsun.Node) (shouldStop bool) {
 	// upgrade logs
 	var err error
-	cronsun.GetDb().WithC(cronsun.Coll_JobLog, func(c *mgo.Collection) error {
+	_ = cronsun.GetDb().WithC(cronsun.Coll_JobLog, func(c *mgo.Collection) error {
 		for _, node := range nodesById {
 			_, err = c.UpdateAll(bson.M{"node": node.ID}, bson.M{"$set": bson.M{"ip": node.IP}})
 			if err != nil {
@@ -183,7 +183,7 @@ func to_0_3_1(ea *ExitAction, nodesById map[string]*cronsun.Node) (shouldStop bo
 		return err
 	})
 
-	cronsun.GetDb().WithC(cronsun.Coll_JobLatestLog, func(c *mgo.Collection) error {
+	_ = cronsun.GetDb().WithC(cronsun.Coll_JobLatestLog, func(c *mgo.Collection) error {
 		for _, node := range nodesById {
 			_, err = c.UpdateAll(bson.M{"node": node.ID}, bson.M{"$set": bson.M{"ip": node.IP}})
 			if err != nil {

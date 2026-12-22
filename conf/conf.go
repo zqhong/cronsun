@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	client "github.com/coreos/etcd/clientv3"
 	"github.com/fsnotify/fsnotify"
 	"github.com/go-gomail/gomail"
 	"github.com/gofrs/uuid"
+	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun/db"
 	"github.com/shunfei/cronsun/event"
@@ -291,12 +291,11 @@ func (c *Conf) reload(confFile string) {
 
 	*c = *cf
 	log.Infof("config file[%s] reload success", confFile)
-	return
 }
 
 func Exit(i interface{}) {
 	close(exitChan)
 	if watcher != nil {
-		watcher.Close()
+		_ = watcher.Close()
 	}
 }

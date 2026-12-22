@@ -10,12 +10,12 @@ import (
 	"syscall"
 	"time"
 
-	client "github.com/coreos/etcd/clientv3"
 	"github.com/robfig/cron/v3"
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
 	"github.com/shunfei/cronsun/utils"
+	client "go.etcd.io/etcd/client/v3"
 )
 
 // Node 执行 cron 命令服务的结构体
@@ -83,20 +83,20 @@ func NewNode(cfg *conf.Conf) (n *Node, err error) {
 
 // 注册到 /cronsun/node/xx
 func (n *Node) Register() (err error) {
-	pid, err := n.Node.Exist()
+	pid, err := n.Exist()
 	if err != nil {
 		return
 	}
 
 	if pid != -1 {
-		return fmt.Errorf("node[%s] pid[%d] exist", n.Node.ID, pid)
+		return fmt.Errorf("node[%s] pid[%d] exist", n.ID, pid)
 	}
 
 	return n.set()
 }
 
 func (n *Node) set() error {
-	resp, err := n.Client.Grant(n.ttl + 2)
+	resp, err := n.Grant(n.ttl + 2)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func (n *Node) keepAlive() {
 			return
 		case <-timer.C:
 			if n.lID > 0 {
-				_, err := n.Client.KeepAliveOnce(n.lID)
+				_, err := n.KeepAliveOnce(n.lID)
 				if err == nil {
 					timer.Reset(duration)
 					continue
@@ -213,7 +213,6 @@ func (n *Node) addJob(job *cronsun.Job, notice bool) {
 	for _, cmd := range cmds {
 		n.addCmd(cmd, notice)
 	}
-	return
 }
 
 func (n *Node) delJob(id string) {
@@ -235,7 +234,6 @@ func (n *Node) delJob(id string) {
 	for _, cmd := range cmds {
 		n.delCmd(cmd)
 	}
-	return
 }
 
 func (n *Node) modJob(job *cronsun.Job) {
@@ -274,16 +272,15 @@ func (n *Node) addCmd(cmd *cronsun.Cmd, notice bool) {
 		return
 	}
 
-	cronEntryID := n.Cron.Schedule(cmd.JobRule.Schedule, cmd)
+	cronEntryID := n.Schedule(cmd.Schedule, cmd)
 
 	// 添加到内部映射中
 	n.cronEntryIDIndex[cmdID] = cronEntryID
 	n.cmds[cmdID] = cmd
 
 	if notice {
-		log.Infof("job[%s] group[%s] rule[%s] timer[%s] has added", cmd.Job.ID, cmd.Job.Group, cmd.JobRule.ID, cmd.JobRule.Timer)
+		log.Infof("job[%s] group[%s] rule[%s] timer[%s] has added", cmd.Job.ID, cmd.Group, cmd.JobRule.ID, cmd.Timer)
 	}
-	return
 }
 
 // modCmd 修改节点中的命令信息
@@ -298,21 +295,21 @@ func (n *Node) modCmd(cmd *cronsun.Cmd, notice bool) {
 		return
 	}
 
-	oldSchedule := c.JobRule.Timer
+	oldSchedule := c.Timer
 	*c = *cmd
 
 	// 只有节点的执行时间改变，才更新 cron
-	if c.JobRule.Timer != oldSchedule {
+	if c.Timer != oldSchedule {
 		cronEntryID := n.cronEntryIDIndex[cmdID]
 
 		// 更新 cron 调度规则
-		n.Cron.Remove(cronEntryID)
-		newCronEntryID := n.Cron.Schedule(c.JobRule.Schedule, c)
+		n.Remove(cronEntryID)
+		newCronEntryID := n.Schedule(c.Schedule, c)
 		n.cronEntryIDIndex[cmdID] = newCronEntryID
 	}
 
 	if notice {
-		log.Infof("job[%s] group[%s] rule[%s] timer[%s] has updated", c.Job.ID, c.Job.Group, c.JobRule.ID, c.JobRule.Timer)
+		log.Infof("job[%s] group[%s] rule[%s] timer[%s] has updated", c.Job.ID, c.Group, c.JobRule.ID, c.Timer)
 	}
 }
 
@@ -332,12 +329,12 @@ func (n *Node) delCmd(cmd *cronsun.Cmd) {
 		return
 	}
 
-	n.Cron.Remove(cronEntryID)
+	n.Remove(cronEntryID)
 
 	delete(n.cronEntryIDIndex, cmdID)
 
 	log.Infof("job[%s] group[%s] rule[%s] timer[%s] has deleted",
-		cmd.Job.ID, cmd.Job.Group, cmd.JobRule.ID, cmd.JobRule.Timer)
+		cmd.Job.ID, cmd.Group, cmd.JobRule.ID, cmd.Timer)
 }
 
 func (n *Node) addGroup(g *cronsun.Group) {
@@ -370,8 +367,6 @@ func (n *Node) delGroup(id string) {
 			n.delCmd(cmd)
 		}
 	}
-
-	return
 }
 
 func (n *Node) modGroup(g *cronsun.Group) {
@@ -395,7 +390,6 @@ func (n *Node) modGroup(g *cronsun.Group) {
 
 	// 移除当前节点
 	n.groupRmNode(g, oGroup)
-	return
 }
 
 func (n *Node) groupAddNode(g *cronsun.Group) {
@@ -411,19 +405,19 @@ func (n *Node) groupAddNode(g *cronsun.Group) {
 		if !ok {
 			// job 已删除
 			if n.delIDs[jid] {
-				n.link.delGroupJob(g.ID, jid)
+				n.delGroupJob(g.ID, jid)
 				continue
 			}
 
 			if job, err = cronsun.GetJob(jl.gname, jid); err != nil {
 				log.Warnf("get job[%s][%s] err: %s", jl.gname, jid, err.Error())
-				n.link.delGroupJob(g.ID, jid)
+				n.delGroupJob(g.ID, jid)
 				continue
 			}
 
 			if err = job.Valid(); err != nil {
 				log.Warnf("invalid job[%s][%s]: %s", jl.gname, jid, err.Error())
-				n.link.delGroupJob(g.ID, jid)
+				n.delGroupJob(g.ID, jid)
 				continue
 			}
 
@@ -436,7 +430,6 @@ func (n *Node) groupAddNode(g *cronsun.Group) {
 			n.addCmd(cmd, true)
 		}
 	}
-	return
 }
 
 func (n *Node) groupRmNode(g, og *cronsun.Group) {
@@ -450,7 +443,7 @@ func (n *Node) groupRmNode(g, og *cronsun.Group) {
 		job, ok := n.jobs[jid]
 		// 之前此任务没有在当前结点执行
 		if !ok {
-			n.link.delGroupJob(g.ID, jid)
+			n.delGroupJob(g.ID, jid)
 			continue
 		}
 
@@ -599,7 +592,7 @@ func (n *Node) watchCsctl() {
 		for _, ev := range wresp.Events {
 			switch {
 			case ev.IsCreate(), ev.IsModify():
-				n.executCsctlCmd(ev.Kv.Key, ev.Kv.Value)
+				_ = n.executCsctlCmd(ev.Kv.Key, ev.Kv.Value)
 			}
 		}
 	}
@@ -618,11 +611,11 @@ func (n *Node) Run() (err error) {
 		return
 	}
 
-	n.Cron.Start()
+	n.Start()
 
 	go n.startWatchers()
 
-	n.Node.On()
+	n.On()
 	return
 }
 
@@ -636,10 +629,10 @@ func (n *Node) startWatchers() {
 
 // 停止服务
 func (n *Node) Stop(i interface{}) {
-	n.Node.Down()
+	n.Down()
 	close(n.done)
-	n.Node.Del()
-	n.Client.Close()
+	_, _ = n.Del()
+	_ = n.Close()
 	n.Cron.Stop()
 	n.removePIDFile()
 }

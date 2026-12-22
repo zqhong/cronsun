@@ -29,13 +29,13 @@ func RunLogCleaner(cleanPeriod, expiration time.Duration) (close chan struct{}) 
 func cleanupLogs(expiration time.Duration) {
 	err := cronsun.GetDb().WithC(cronsun.Coll_JobLog, func(c *mgo.Collection) error {
 		_, err := c.RemoveAll(bson.M{"$or": []bson.M{
-			bson.M{"$and": []bson.M{
-				bson.M{"cleanup": bson.M{"$exists": true}},
-				bson.M{"cleanup": bson.M{"$lte": time.Now()}},
+			{"$and": []bson.M{
+				{"cleanup": bson.M{"$exists": true}},
+				{"cleanup": bson.M{"$lte": time.Now()}},
 			}},
-			bson.M{"$and": []bson.M{
-				bson.M{"cleanup": bson.M{"$exists": false}},
-				bson.M{"endTime": bson.M{"$lte": time.Now().Add(-expiration)}},
+			{"$and": []bson.M{
+				{"cleanup": bson.M{"$exists": false}},
+				{"endTime": bson.M{"$lte": time.Now().Add(-expiration)}},
 			}},
 		}})
 

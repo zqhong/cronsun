@@ -36,7 +36,7 @@ Available Commands:
 		ea := NewExitAction()
 		ea.After = func() {
 			fmt.Println()
-			cmd.Help()
+			_ = cmd.Help()
 		}
 		nc, err := cronsun.ToNodeCmd(nodeCmd)
 		if err != nil {

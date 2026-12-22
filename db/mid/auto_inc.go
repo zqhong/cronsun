@@ -25,12 +25,12 @@ func SetFieldName(id, collection string) {
 	field.Collection = collection
 }
 
-//使collection 为 name 的 id 自增 1 并返回当前 id 的值
+// 使collection 为 name 的 id 自增 1 并返回当前 id 的值
 func AutoInc(c *mgo.Collection, name string) (id int, err error) {
 	return incr(c, name, 1)
 }
 
-//批量申请一段id
+// 批量申请一段id
 func ApplyBatchIds(c *mgo.Collection, name string, amount int) (id int, err error) {
 	return incr(c, name, amount)
 }

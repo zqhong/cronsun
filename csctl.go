@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	client "github.com/coreos/etcd/clientv3"
+	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun/conf"
 )
@@ -17,7 +17,7 @@ const (
 )
 
 var (
-	InvalidNodeCmdErr = errors.New("invalid node command")
+	ErrInvalidNodeCmd = errors.New("invalid node command")
 
 	NodeCmds = []string{
 		"unknown",
@@ -41,7 +41,7 @@ func ToNodeCmd(cmd string) (NodeCmd, error) {
 			return nc, nil
 		}
 	}
-	return NodeCmdUnknown, InvalidNodeCmdErr
+	return NodeCmdUnknown, ErrInvalidNodeCmd
 }
 
 type CsctlCmd struct {
@@ -57,7 +57,7 @@ type CsctlCmd struct {
 // 注册到 /cronsun/csctl/<cmd>
 func PutCsctl(cmd *CsctlCmd) error {
 	if NodeCmdMax <= cmd.Cmd || cmd.Cmd <= NodeCmdUnknown {
-		return InvalidNodeCmdErr
+		return ErrInvalidNodeCmd
 	}
 
 	params, err := json.Marshal(cmd)

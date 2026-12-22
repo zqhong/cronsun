@@ -53,7 +53,7 @@ func extendFile(filePath string) (data []byte, err error) {
 		return
 	}
 	if fi.IsDir() {
-		err = fmt.Errorf(filePath + " is not a file.")
+		err = fmt.Errorf("%s is not a file", filePath)
 		return
 	}
 
@@ -63,11 +63,11 @@ func extendFile(filePath string) (data []byte, err error) {
 	}
 
 	if len(root) != 0 {
-		b = bytes.Replace(b, []byte(rootTag), []byte(root), -1)
+		b = bytes.ReplaceAll(b, []byte(rootTag), []byte(root))
 	}
 
 	dir := filepath.Dir(filePath)
-	return extendFileContent(dir, bytes.Replace(b, []byte(pwdTag), []byte(dir), -1))
+	return extendFileContent(dir, bytes.ReplaceAll(b, []byte(pwdTag), []byte(dir)))
 }
 
 func extendFileContent(dir string, content []byte) (data []byte, err error) {
@@ -84,7 +84,7 @@ func extendFileContent(dir string, content []byte) (data []byte, err error) {
 		match = match[len(extendTag)+1 : len(match)-1]
 		sb, e := extendFile(filepath.Join(dir, string(match)))
 		if e != nil {
-			err = fmt.Errorf("替换json配置[%s]失败：%s\n", match, e.Error())
+			err = fmt.Errorf("替换json配置[%s]失败：%s", match, e.Error())
 		}
 		return sb
 	})

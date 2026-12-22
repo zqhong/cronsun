@@ -139,7 +139,6 @@ func (b BaseHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		outJSONWithCode(w, http.StatusInternalServerError, "Internal Server Error")
 
 		log.Errorf("%v\n\n%s\n", err_, stack)
-		return
 	}()
 
 	ctx := newContext(w, r)
@@ -165,7 +164,7 @@ func outJSONWithCode(w http.ResponseWriter, httpCode int, data interface{}) {
 		s = string(b)
 		w.WriteHeader(httpCode)
 	}
-	fmt.Fprint(w, s)
+	_, _ = fmt.Fprint(w, s)
 }
 
 func outJSON(w http.ResponseWriter, data interface{}) {

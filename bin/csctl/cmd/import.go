@@ -114,7 +114,7 @@ func loadCrons() (crons []cron, err error) {
 	invalid := checkCrons(result)
 	if len(invalid) > 0 {
 		title := fmt.Sprintf("There are %d invalid cron expression,please check them at first.\n", len(invalid))
-		err = fmt.Errorf(title + strings.Join(invalid, "\n"))
+		err = fmt.Errorf("%s", title+strings.Join(invalid, "\n"))
 		return
 	}
 

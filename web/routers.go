@@ -139,7 +139,7 @@ func (s *embeddedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	b, err := Asset(fp)
 	if err == nil {
-		w.Write(b)
+		_, _ = w.Write(b)
 		return
 	}
 
@@ -153,7 +153,7 @@ func (s *embeddedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	b, err = Asset(fp)
 	if err == nil {
-		w.Write(b)
+		_, _ = w.Write(b)
 		return
 	}
 
@@ -188,6 +188,6 @@ setInterval(function(){
 		outJSONWithCode(w, http.StatusNotFound, "Api not found.")
 	} else {
 		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte(html))
+		_, _ = w.Write([]byte(html))
 	}
 }

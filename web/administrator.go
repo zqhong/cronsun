@@ -35,7 +35,7 @@ type Account struct {
 	CreateTime time.Time          `json:"createTime"`
 }
 
-func (this *Administrator) GetAccountList(ctx *Context) {
+func (admin *Administrator) GetAccountList(ctx *Context) {
 
 	list, err := cronsun.GetAccounts(nil)
 	if err != nil {
@@ -57,7 +57,7 @@ func (this *Administrator) GetAccountList(ctx *Context) {
 	outJSONWithCode(ctx.W, http.StatusOK, alist)
 }
 
-func (this *Administrator) GetAccount(ctx *Context) {
+func (admin *Administrator) GetAccount(ctx *Context) {
 	vars := mux.Vars(ctx.R)
 	email := strings.TrimSpace(vars["email"])
 	if email == "" {
@@ -84,7 +84,7 @@ func (this *Administrator) GetAccount(ctx *Context) {
 	})
 }
 
-func (this *Administrator) AddAccount(ctx *Context) {
+func (admin *Administrator) AddAccount(ctx *Context) {
 	account := struct {
 		Role     cronsun.Role `json:"role"`
 		Email    string       `json:"email"`
@@ -97,7 +97,7 @@ func (this *Administrator) AddAccount(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx.R.Body.Close()
+	_ = ctx.R.Body.Close()
 
 	if !account.Role.Defined() {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "Account role undefined.")
@@ -138,7 +138,7 @@ func (this *Administrator) AddAccount(ctx *Context) {
 	outJSONWithCode(ctx.W, http.StatusNoContent, nil)
 }
 
-func (this *Administrator) UpdateAccount(ctx *Context) {
+func (admin *Administrator) UpdateAccount(ctx *Context) {
 	account := struct {
 		Role        cronsun.Role       `json:"role"`
 		OriginEmail string             `json:"originEmail"`
@@ -153,7 +153,7 @@ func (this *Administrator) UpdateAccount(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx.R.Body.Close()
+	_ = ctx.R.Body.Close()
 
 	account.OriginEmail = strings.TrimSpace(account.OriginEmail)
 	if account.OriginEmail == "" {
@@ -222,11 +222,11 @@ func (this *Administrator) UpdateAccount(ctx *Context) {
 		return
 	}
 
-	this.removeSession(account.Email)
+	admin.removeSession(account.Email)
 	if ctx.Session.Email == originAccount.Email {
 		ctx.Session.Email = ""
 		delete(ctx.Session.Data, "role")
-		ctx.Session.Store()
+		_ = ctx.Session.Store()
 
 		outJSONWithCode(ctx.W, http.StatusUnauthorized, nil)
 		return
@@ -235,7 +235,7 @@ func (this *Administrator) UpdateAccount(ctx *Context) {
 	outJSONWithCode(ctx.W, http.StatusOK, nil)
 }
 
-func (this *Administrator) removeSession(email string) {
+func (admin *Administrator) removeSession(email string) {
 	u, err := cronsun.GetAccountByEmail(email)
 	if err != nil {
 		log.Errorf("Failed to remove user [%s] session: %s", email, err.Error())

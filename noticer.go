@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"time"
 
-	client "github.com/coreos/etcd/clientv3"
 	"github.com/go-gomail/gomail"
+	client "go.etcd.io/etcd/client/v3"
 
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/log"
@@ -43,7 +43,7 @@ func NewMail(timeout time.Duration) (m *Mail, err error) {
 
 	// qq 邮箱的 Auth 出错后， 501 命令超时 2min 才能退出
 	go func() {
-		sc, err = cf.Dialer.Dial()
+		sc, err = cf.Dial()
 		close(done)
 	}()
 
@@ -75,7 +75,7 @@ func (m *Mail) Serve() {
 		case msg := <-m.msgChan:
 			m.timer.Reset(time.Duration(m.cf.Keepalive) * time.Second)
 			if !m.open {
-				if m.sc, err = m.cf.Dialer.Dial(); err != nil {
+				if m.sc, err = m.cf.Dial(); err != nil {
 					log.Warnf("smtp send msg[%+v] err: %s", msg, err.Error())
 					continue
 				}
@@ -128,7 +128,9 @@ func (h *HttpAPI) Send(msg *Message) {
 		log.Warnf("http api send msg[%+v] err: %s", msg, err.Error())
 		return
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_ = resp.Body.Close()
+	}()
 
 	if resp.StatusCode == 200 {
 		return
@@ -140,7 +142,6 @@ func (h *HttpAPI) Send(msg *Message) {
 		return
 	}
 	log.Warnf("http api send msg[%+v] err: %s", msg, string(data))
-	return
 }
 
 func StartNoticer(n Noticer) {
@@ -173,8 +174,8 @@ func monitorNodes(n Noticer) {
 
 	for wresp := range rch {
 		for _, ev := range wresp.Events {
-			switch {
-			case ev.Type == client.EventTypeDelete:
+			switch ev.Type {
+			case client.EventTypeDelete:
 				id := GetIDFromKey(string(ev.Kv.Key))
 				log.Errorf("cronnode DELETE event detected, node UUID: %s", id)
 

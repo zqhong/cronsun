@@ -2,7 +2,7 @@
 
 GOAMD64 ?= v3
 
-.PHONY: help build ui release test test-race vet fmt clean
+.PHONY: help build ui release test test-race vet lint lint-fix fmt clean
 
 help: ## 显示可用命令
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z_-]+:.*## / {printf "  %-10s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -24,6 +24,12 @@ test-race: ## 运行全部测试并开启竞态检测
 
 vet: ## 运行 go vet 静态检查
 	go vet ./...
+
+lint: ## 运行 golangci-lint 静态检查
+	golangci-lint run ./...
+
+lint-fix: ## 运行 golangci-lint 并自动修复可修复的问题
+	golangci-lint run --fix ./...
 
 fmt: ## 格式化 Go 代码
 	gofmt -w .

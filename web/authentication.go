@@ -23,7 +23,7 @@ func checkAuthBasicData() error {
 
 		list, err := cronsun.GetAccounts(bson.M{"role": cronsun.Administrator, "status": cronsun.UserActived})
 		if err != nil {
-			return fmt.Errorf("Failed to check available Administrators: %s.", err.Error())
+			return fmt.Errorf("failed to check available Administrators: %s", err.Error())
 		}
 
 		if len(list) == 0 {
@@ -39,7 +39,7 @@ func checkAuthBasicData() error {
 				Unchangeable: true,
 			})
 			if err != nil {
-				return fmt.Errorf("Failed to create default Administrators: %s.", err.Error())
+				return fmt.Errorf("failed to create default Administrators: %s", err.Error())
 			}
 		}
 
@@ -63,7 +63,7 @@ func genSalt() string {
 
 type Authentication struct{}
 
-func (this *Authentication) GetAuthSession(ctx *Context) {
+func (a *Authentication) GetAuthSession(ctx *Context) {
 	var authInfo = &struct {
 		Role        cronsun.Role `json:"role,omitempty"`
 		Email       string       `json:"email,omitempty"`
@@ -123,24 +123,27 @@ func (this *Authentication) GetAuthSession(ctx *Context) {
 
 	ctx.Session.Email = u.Email
 	ctx.Session.Data["role"] = u.Role
-	ctx.Session.Store()
+	_ = ctx.Session.Store()
 
 	authInfo.Role = u.Role
 	authInfo.Email = u.Email
 
-	err = cronsun.UpdateAccount(bson.M{"email": email}, bson.M{"session": ctx.Session.ID()})
+	if err = cronsun.UpdateAccount(bson.M{"email": email}, bson.M{"session": ctx.Session.ID()}); err != nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		return
+	}
 	outJSONWithCode(ctx.W, http.StatusOK, authInfo)
 }
 
-func (this *Authentication) DeleteAuthSession(ctx *Context) {
+func (a *Authentication) DeleteAuthSession(ctx *Context) {
 	ctx.Session.Email = ""
 	delete(ctx.Session.Data, "role")
-	ctx.Session.Store()
+	_ = ctx.Session.Store()
 
 	outJSONWithCode(ctx.W, http.StatusOK, nil)
 }
 
-func (this *Authentication) SetPassword(ctx *Context) {
+func (a *Authentication) SetPassword(ctx *Context) {
 	var sp = &struct {
 		Password    string `json:"password"`
 		NewPassword string `json:"newPassword"`
@@ -152,7 +155,7 @@ func (this *Authentication) SetPassword(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
 		return
 	}
-	ctx.R.Body.Close()
+	_ = ctx.R.Body.Close()
 
 	sp.Password = strings.TrimSpace(sp.Password)
 	sp.NewPassword = strings.TrimSpace(sp.NewPassword)

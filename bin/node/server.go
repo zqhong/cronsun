@@ -61,9 +61,9 @@ func main() {
 
 	log.Infof("cronsun %s service started, Ctrl+C or send kill sign to exit", n.String())
 	// 注册退出事件
-	event.On(event.EXIT, n.Stop, conf.Exit, cronsun.Exit)
+	_ = event.On(event.EXIT, n.Stop, conf.Exit, cronsun.Exit)
 	// 注册监听配置更新事件
-	event.On(event.WAIT, cronsun.Reload)
+	_ = event.On(event.WAIT, cronsun.Reload)
 	// 监听退出信号
 	event.Wait()
 	// 处理退出事件

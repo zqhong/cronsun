@@ -20,7 +20,7 @@ var LsCmd = &cobra.Command{
 		ea := NewExitAction()
 		ea.After = func() {
 			fmt.Println()
-			cmd.Help()
+			_ = cmd.Help()
 		}
 
 		nodes, err := cronsun.GetNodes()
