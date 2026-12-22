@@ -29,8 +29,8 @@ var NodeCmd = &cobra.Command{
 	Long: `Send a command to nodes and execute it.
 
 Available Commands:
-  rmold:	remove old version(< 0.3.0) node info from mongodb and etcd
-  sync:		sync node info to mongodb
+  rmold:	remove old version(< 0.3.0) node info from storage
+  sync:		sync node info to storage
 `,
 	Run: func(cmd *cobra.Command, args []string) {
 		ea := NewExitAction()

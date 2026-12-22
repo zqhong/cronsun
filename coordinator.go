@@ -44,9 +44,9 @@ type GroupEvent struct {
 
 // OnceEvent 表示一次马上执行任务的请求。
 type OnceEvent struct {
-	Group  string
-	JobID  string
-	NodeID string // 为空表示任务所在的所有节点都执行
+	Group  string `json:"group"`
+	JobID  string `json:"jobId"`
+	NodeID string `json:"nodeId"` // 为空表示任务所在的所有节点都执行
 }
 
 // CsctlEvent 表示一条下发给节点的运维命令。
@@ -93,6 +93,12 @@ type Locker interface {
 	// Acquire 尝试获取 key 对应的锁，ttl 为租约时长。
 	// 获取成功返回锁句柄与 true；已被占用返回 nil, false, nil。
 	Acquire(ctx context.Context, key string, ttl time.Duration) (Lock, bool, error)
+}
+
+// NodeOfflineAlertClaimer 是可选接口，用于多 Web 实例下节点掉线告警去重。
+type NodeOfflineAlertClaimer interface {
+	// ClaimNodeOffline 原子认领某节点的掉线告警，只有首次调用返回 true。
+	ClaimNodeOffline(ctx context.Context, nodeID string) (bool, error)
 }
 
 // Coordinator 聚合分布式协调语义：Watch、通知、分布式锁、租约及在线状态。

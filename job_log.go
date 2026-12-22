@@ -12,8 +12,6 @@ const (
 	CollJobLog       = "job_log"
 	CollJobLatestLog = "job_latest_log"
 	CollStat         = "stat"
-
-	statNameField = "name"
 )
 
 // 任务执行记录

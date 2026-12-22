@@ -3,17 +3,17 @@ package conf
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/go-gomail/gomail"
 	"github.com/gofrs/uuid"
-	client "go.etcd.io/etcd/client/v3"
 
-	"github.com/shunfei/cronsun/db"
 	"github.com/shunfei/cronsun/event"
 	"github.com/shunfei/cronsun/log"
 	"github.com/shunfei/cronsun/utils"
@@ -26,6 +26,11 @@ var (
 	watcher  *fsnotify.Watcher
 	exitChan = make(chan struct{})
 )
+
+// Reset 重置初始化标记，主要供测试与重连场景使用。
+func Reset() {
+	initialized = false
+}
 
 func Init(confFile string, watchConfiFile bool) error {
 	if initialized {
@@ -71,25 +76,154 @@ type Conf struct {
 	// 默认 300
 	LockTTL int64 `json:"LockTtl"`
 
-	Etcd *etcdConfig
-	Mgo  *db.Config
+	SQL *SQLConfig
+	// Sql 是 SQL 的兼容别名，便于外部代码与配置访问。
+	Sql  *SQLConfig `json:"-"` //nolint:revive // 保留 Sql 命名以兼容外部调用方
 	Web  *webConfig
 	Mail *MailConf
+
+	// Cluster 表示是否为多节点集群部署；为 true 时禁止使用 sqlite3。
+	Cluster bool
 
 	Security *Security
 }
 
-type etcdConfig struct {
-	Endpoints   []string
-	Username    string
-	Password    string
-	DialTimeout int64 // 单位秒
+const (
+	sqlDriverSQLite3  = "sqlite3"
+	sqlDriverMySQL    = "mysql"
+	sqlDriverPostgres = "postgres"
+)
 
-	conf client.Config
+// SQLConfig 描述 SQL 后端连接配置，支持 sqlite3/mysql/postgres 三种方言。
+type SQLConfig struct {
+	Driver   string // sqlite3 / mysql / postgres
+	DSN      string // 完整 DSN，优先级高于分项配置
+	Host     string
+	Port     int
+	User     string
+	Password string
+	Database string
+
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime int64 // 单位秒
+
+	normalized bool
 }
 
-func (e *etcdConfig) Copy() client.Config {
-	return e.conf
+// Normalize 校验配置并补齐默认值，返回标准化后的驱动名与 DSN。
+func (c *SQLConfig) Normalize() (driver, dsn string, err error) {
+	if c == nil {
+		return "", "", errors.New("sql config is required")
+	}
+	if c.normalized {
+		return c.Driver, c.DSN, nil
+	}
+
+	driver = strings.ToLower(strings.TrimSpace(c.Driver))
+	switch driver {
+	case "sqlite", sqlDriverSQLite3:
+		driver = sqlDriverSQLite3
+		dsn = strings.TrimSpace(c.DSN)
+		if dsn == "" {
+			dsn = strings.TrimSpace(c.Database)
+		}
+		if dsn == "" {
+			dsn = "cronsun.db"
+		}
+	case sqlDriverMySQL:
+		driver = sqlDriverMySQL
+		dsn = strings.TrimSpace(c.DSN)
+		if dsn != "" && !strings.Contains(strings.ToLower(dsn), "parsetime=") {
+			sep := "?"
+			if strings.Contains(dsn, "?") {
+				sep = "&"
+			}
+			dsn += sep + "parseTime=true"
+		}
+		if dsn == "" {
+			host := strings.TrimSpace(c.Host)
+			if host == "" {
+				host = "127.0.0.1"
+			}
+			port := c.Port
+			if port <= 0 {
+				port = 3306
+			}
+			dbName := strings.TrimSpace(c.Database)
+			if dbName == "" {
+				return "", "", errors.New("Sql.Database is required for mysql")
+			}
+			auth := ""
+			if c.User != "" {
+				auth = c.User
+				if c.Password != "" {
+					auth += ":" + c.Password
+				}
+				auth += "@"
+			}
+			dsn = fmt.Sprintf("%stcp(%s:%d)/%s?parseTime=true&charset=utf8mb4&loc=Local",
+				auth, host, port, dbName)
+		}
+	case sqlDriverPostgres, "postgresql", "pg":
+		driver = sqlDriverPostgres
+		dsn = strings.TrimSpace(c.DSN)
+		if dsn == "" {
+			host := strings.TrimSpace(c.Host)
+			if host == "" {
+				host = "127.0.0.1"
+			}
+			port := c.Port
+			if port <= 0 {
+				port = 5432
+			}
+			dbName := strings.TrimSpace(c.Database)
+			if dbName == "" {
+				return "", "", errors.New("Sql.Database is required for postgres")
+			}
+			u := &url.URL{
+				Scheme: "postgres",
+				Host:   host + ":" + strconv.Itoa(port),
+				Path:   "/" + dbName,
+			}
+			if c.User != "" {
+				if c.Password != "" {
+					u.User = url.UserPassword(c.User, c.Password)
+				} else {
+					u.User = url.User(c.User)
+				}
+			}
+			q := u.Query()
+			q.Set("sslmode", "disable")
+			u.RawQuery = q.Encode()
+			dsn = u.String()
+		}
+	default:
+		return "", "", fmt.Errorf("unsupported sql driver %q", c.Driver)
+	}
+
+	if c.MaxOpenConns <= 0 {
+		if driver == sqlDriverSQLite3 {
+			c.MaxOpenConns = 1
+		} else {
+			c.MaxOpenConns = 10
+		}
+	}
+	if c.MaxIdleConns <= 0 {
+		if driver == sqlDriverSQLite3 {
+			c.MaxIdleConns = 1
+		} else {
+			c.MaxIdleConns = 5
+		}
+	}
+	if c.ConnMaxLifetime <= 0 {
+		c.ConnMaxLifetime = 3600
+	}
+
+	c.Driver = driver
+	c.DSN = dsn
+	c.normalized = true
+	return driver, dsn, nil
 }
 
 type webConfig struct {
@@ -195,12 +329,16 @@ func (c *Conf) parse(confFile string) error {
 		return err
 	}
 
-	if c.Etcd.DialTimeout > 0 {
-		c.Etcd.conf.DialTimeout = time.Duration(c.Etcd.DialTimeout) * time.Second
+	if c.SQL == nil {
+		c.SQL = c.Sql
 	}
-	c.Etcd.conf.Username = c.Etcd.Username
-	c.Etcd.conf.Password = c.Etcd.Password
-	c.Etcd.conf.Endpoints = c.Etcd.Endpoints
+	if _, _, err := c.SQL.Normalize(); err != nil {
+		return err
+	}
+	c.Sql = c.SQL
+	if c.Cluster && c.SQL.Driver == sqlDriverSQLite3 {
+		return errors.New("sqlite3 only supports single-node deployment; use mysql or postgres for cluster mode")
+	}
 
 	if c.TTL <= 0 {
 		c.TTL = 10
@@ -208,14 +346,11 @@ func (c *Conf) parse(confFile string) error {
 	if c.LockTTL < 2 {
 		c.LockTTL = 300
 	}
+	if c.Mail == nil {
+		c.Mail = &MailConf{}
+	}
 	if c.Mail.Keepalive <= 0 {
 		c.Mail.Keepalive = 30
-	}
-	if c.Mgo.Timeout <= 0 {
-		c.Mgo.Timeout = 10 * time.Second
-	} else {
-		// 配置文件中的 Timeout 单位为秒
-		c.Mgo.Timeout = time.Duration(int64(c.Mgo.Timeout) * int64(time.Second))
 	}
 
 	if c.Web != nil {
@@ -277,8 +412,7 @@ func (c *Conf) watch(confFile string) error {
 
 // 重新加载配置项
 // 注：与系统资源相关的选项不生效，需重启程序
-// Etcd
-// Mgo
+// Sql
 // Web
 func (c *Conf) reload(confFile string) {
 	cf := new(Conf)
@@ -287,8 +421,10 @@ func (c *Conf) reload(confFile string) {
 		return
 	}
 
-	// etcd key 选项需要重启
+	// key 前缀选项与 SQL 连接需要重启
 	cf.Node, cf.Proc, cf.Cmd, cf.Once, cf.Csctl, cf.Lock, cf.Group, cf.Noticer = c.Node, c.Proc, c.Cmd, c.Once, c.Csctl, c.Lock, c.Group, c.Noticer
+	cf.SQL = c.SQL
+	cf.Sql = c.Sql
 
 	*c = *cf
 	log.Infof("config file[%s] reload success", confFile)

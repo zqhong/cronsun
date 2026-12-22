@@ -9,7 +9,7 @@
         "CookieName": "cronsun_uid",
         "Expiration": 8640000
     },
-    "#comment": "Delete the expired log (which store in mongodb) periodically",
+    "#comment": "Delete the expired log (which stored in SQL database) periodically",
     "LogCleaner": {
         "#comment": "if EveryMinute is 0, the LogCleaner will not run",
         "EveryMinute": 0,

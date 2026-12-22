@@ -191,6 +191,14 @@ func monitorNodes(n Noticer) {
 		}
 
 		if node.Alived {
+			if claimer, ok := DefaultCoordinator().(NodeOfflineAlertClaimer); ok {
+				claimed, err := claimer.ClaimNodeOffline(context.Background(), id)
+				if err != nil {
+					log.Warnf("claim node[%s] offline alert err: %s", id, err.Error())
+				} else if !claimed {
+					continue
+				}
+			}
 			n.Send(&Message{
 				Subject: fmt.Sprintf("[Cronsun Warning] Node[%s] break away cluster at %s",
 					node.Hostname, time.Now().Format(time.RFC3339)),

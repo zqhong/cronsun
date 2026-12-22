@@ -3,7 +3,7 @@
 package web
 
 import (
-	"encoding/json"
+	"context"
 	"net/http"
 	"net/url"
 	"testing"
@@ -11,10 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/mgo.v2/bson"
 
 	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/conf"
 )
 
 func TestIntegrationJobCRUD(t *testing.T) {
@@ -185,7 +183,7 @@ func TestIntegrationJobList(t *testing.T) {
 
 		insertJobLatestLogDoc(t, &cronsun.JobLatestLog{
 			JobLog: cronsun.JobLog{
-				ID:        bson.NewObjectId().Hex(),
+				ID:        cronsun.NextID(),
 				JobID:     "j1",
 				JobGroup:  "alpha",
 				Name:      "Job 1",
@@ -196,17 +194,14 @@ func TestIntegrationJobList(t *testing.T) {
 				BeginTime: time.Now().Add(-time.Minute),
 				EndTime:   time.Now(),
 			},
-			RefLogID: bson.NewObjectId().Hex(),
+			RefLogID: cronsun.NextID(),
 		})
 
 		badJob := cronsun.Job{
 			ID: "j4", Name: "Job 4", Group: "gamma", Command: "echo 4",
 			Rules: []*cronsun.JobRule{{ID: "r4", Timer: "bad"}},
 		}
-		b, err := json.Marshal(&badJob)
-		require.NoError(t, err)
-		_, err = cronsun.DefalutClient.Put(cronsun.JobKey("gamma", "j4"), string(b))
-		require.NoError(t, err)
+		require.NoError(t, cronsun.DefaultRepository().Jobs.Put(context.Background(), &badJob))
 
 		getJobs := func(query url.Values) []jobListItem {
 			r := admin.get(withQuery("/v1/jobs", query))
@@ -225,7 +220,7 @@ func TestIntegrationJobList(t *testing.T) {
 		require.NotNil(t, byID["j1"].LatestStatus)
 		assert.Equal(t, "j1", byID["j1"].LatestStatus.JobID)
 		assert.True(t, byID["j1"].LatestStatus.Success)
-		_, err = time.ParseInLocation("2006-01-02 15:04:05", byID["j1"].NextRunTime, time.Local)
+		_, err := time.ParseInLocation("2006-01-02 15:04:05", byID["j1"].NextRunTime, time.Local)
 		require.NoError(t, err)
 		assert.Nil(t, byID["j2"].LatestStatus)
 		assert.Equal(t, "NO!!", byID["j4"].NextRunTime)
@@ -250,7 +245,11 @@ func TestIntegrationJobList(t *testing.T) {
 	t.Run("malformed stored job", func(t *testing.T) {
 		resetTestState(t)
 		admin := loginAdmin(t)
-		_, err := cronsun.DefalutClient.Put(cronsun.JobKey("alpha", "bad"), "{")
+		_, err := cronsun.GetSQLStorage().Client().Job.Create().
+			SetJobGroup("alpha").
+			SetJobID("bad").
+			SetRules("{").
+			Save(context.Background())
 		require.NoError(t, err)
 
 		r := admin.get("/v1/jobs")
@@ -300,17 +299,30 @@ func TestIntegrationJobNodesAndExecute(t *testing.T) {
 			Rules: []*cronsun.JobRule{{ID: "r1", Timer: "0 0 * * *"}},
 		})
 
-		admin.put("/v1/job/default-je/execute?node=n1", nil).expect(t, http.StatusNoContent)
-		resp, err := cronsun.DefalutClient.Get(conf.Config.Once + "default/je")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		onceCh, err := cronsun.WatchOnce(ctx)
 		require.NoError(t, err)
-		require.Len(t, resp.Kvs, 1)
-		assert.Equal(t, "n1", string(resp.Kvs[0].Value))
+
+		admin.put("/v1/job/default-je/execute?node=n1", nil).expect(t, http.StatusNoContent)
+		select {
+		case ev := <-onceCh:
+			assert.Equal(t, "default", ev.Group)
+			assert.Equal(t, "je", ev.JobID)
+			assert.Equal(t, "n1", ev.NodeID)
+		case <-time.After(3 * time.Second):
+			t.Fatal("timeout waiting once event")
+		}
 
 		admin.put("/v1/job/default-je/execute", nil).expect(t, http.StatusNoContent)
-		resp, err = cronsun.DefalutClient.Get(conf.Config.Once + "default/je")
-		require.NoError(t, err)
-		require.Len(t, resp.Kvs, 1)
-		assert.Empty(t, string(resp.Kvs[0].Value))
+		select {
+		case ev := <-onceCh:
+			assert.Equal(t, "default", ev.Group)
+			assert.Equal(t, "je", ev.JobID)
+			assert.Empty(t, ev.NodeID)
+		case <-time.After(3 * time.Second):
+			t.Fatal("timeout waiting once event")
+		}
 	})
 }
 
@@ -395,23 +407,15 @@ func TestIntegrationExecutingJobs(t *testing.T) {
 	t1 := now.Add(-3 * time.Minute)
 	t2 := now.Add(-1 * time.Minute)
 	t3 := now.Add(-2 * time.Minute)
-	putProc := func(key string, val cronsun.ProcessVal) {
-		t.Helper()
-		b, err := json.Marshal(val)
-		require.NoError(t, err)
-		_, err = cronsun.DefalutClient.Put(key, string(b))
-		require.NoError(t, err)
+	ctx := context.Background()
+	coord := cronsun.DefaultCoordinator()
+	for _, p := range []*cronsun.Process{
+		{ID: "101", JobID: "j1", Group: "g1", NodeID: "node1", ProcessVal: cronsun.ProcessVal{Time: t1}},
+		{ID: "102", JobID: "j1", Group: "g1", NodeID: "node2", ProcessVal: cronsun.ProcessVal{Time: t2, Killed: true}},
+		{ID: "103", JobID: "j2", Group: "g2", NodeID: "node1", ProcessVal: cronsun.ProcessVal{Time: t3}},
+	} {
+		require.NoError(t, coord.PutProc(ctx, p, nil))
 	}
-	p1Key := conf.Config.Proc + "node1/g1/j1/101"
-	p2Key := conf.Config.Proc + "node2/g1/j1/102"
-	p3Key := conf.Config.Proc + "node1/g2/j2/103"
-	putProc(p1Key, cronsun.ProcessVal{Time: t1, Killed: false})
-	putProc(p2Key, cronsun.ProcessVal{Time: t2, Killed: true})
-	putProc(p3Key, cronsun.ProcessVal{Time: t3, Killed: false})
-	_, err := cronsun.DefalutClient.Put(conf.Config.Proc+"bad", "{}")
-	require.NoError(t, err)
-	_, err = cronsun.DefalutClient.Put(conf.Config.Proc+"node1/g1/j1/104", "{")
-	require.NoError(t, err)
 
 	getProcs := func(query string) []procItem {
 		t.Helper()
@@ -451,13 +455,10 @@ func TestIntegrationExecutingJobs(t *testing.T) {
 		admin.delete("/v1/job/executing?pid=101&job=j1&group=g1&node=node1"),
 		http.StatusOK, "Killing process")
 
-	resp, err := cronsun.DefalutClient.Get(p1Key)
+	gotProc, err := coord.GetProc(ctx, &cronsun.Process{ID: "101", JobID: "j1", Group: "g1", NodeID: "node1"})
 	require.NoError(t, err)
-	require.Len(t, resp.Kvs, 1)
-	var pv cronsun.ProcessVal
-	require.NoError(t, json.Unmarshal(resp.Kvs[0].Value, &pv))
-	assert.True(t, pv.Killed)
-	assert.True(t, pv.Time.Equal(t1))
+	assert.True(t, gotProc.Killed)
+	assert.True(t, gotProc.Time.Equal(t1))
 
 	expectJSONString(t,
 		admin.delete("/v1/job/executing?pid=101&job=j1&group=g1&node=node1"),

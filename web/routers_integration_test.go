@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"testing"
@@ -122,9 +123,9 @@ func TestIntegrationSessionAuth(t *testing.T) {
 		u, err := cronsun.GetAccountByEmail("admin@admin.com")
 		require.NoError(t, err)
 		require.NotEmpty(t, u.Session)
-		resp, err := cronsun.DefalutClient.Get(conf.Config.Web.Session.StorePrefixPath + u.Session)
+		data, err := cronsun.DefaultRepository().Sessions.Get(context.Background(), conf.Config.Web.Session.StorePrefixPath+u.Session)
 		require.NoError(t, err)
-		assert.Len(t, resp.Kvs, 1)
+		assert.NotEmpty(t, data)
 
 		r = client.get("/v1/session?check=1")
 		r.expect(t, http.StatusOK)

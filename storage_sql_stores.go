@@ -1,0 +1,1002 @@
+package cronsun
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	entsql "entgo.io/ent/dialect/sql"
+
+	"github.com/shunfei/cronsun/ent"
+	"github.com/shunfei/cronsun/ent/account"
+	"github.com/shunfei/cronsun/ent/job"
+	"github.com/shunfei/cronsun/ent/joblatestlog"
+	"github.com/shunfei/cronsun/ent/joblog"
+	"github.com/shunfei/cronsun/ent/node"
+	"github.com/shunfei/cronsun/ent/nodegroup"
+	"github.com/shunfei/cronsun/ent/predicate"
+	"github.com/shunfei/cronsun/ent/session"
+	"github.com/shunfei/cronsun/ent/stat"
+)
+
+// sqlJobStore 是 JobStore 的 SQL 实现。
+type sqlJobStore struct {
+	backend *sqlBackend
+}
+
+func (s *sqlJobStore) Get(ctx context.Context, group, id string) (*Job, error) {
+	e, err := s.backend.client.Job.Query().
+		Where(job.JobGroupEQ(group), job.JobIDEQ(id)).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return entJobToJob(e)
+}
+
+func (s *sqlJobStore) List(ctx context.Context, group string) ([]*Job, error) {
+	q := s.backend.client.Job.Query()
+	if group != "" {
+		q = q.Where(job.JobGroupEQ(group))
+	}
+	rows, err := q.Order(job.ByJobGroup(entsql.OrderAsc()), job.ByJobID(entsql.OrderAsc())).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	jobs := make([]*Job, 0, len(rows))
+	for _, e := range rows {
+		j, err := entJobToJob(e)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, nil
+}
+
+func (s *sqlJobStore) Put(ctx context.Context, jb *Job) error {
+	rules, to, err := jobRulesJSON(jb)
+	if err != nil {
+		return err
+	}
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	existing, err := tx.Job.Query().Where(job.JobGroupEQ(jb.Group), job.JobIDEQ(jb.ID)).Only(ctx)
+	var saved *ent.Job
+	typ := EventCreate
+	switch {
+	case ent.IsNotFound(err):
+		saved, err = tx.Job.Create().
+			SetJobGroup(jb.Group).
+			SetJobID(jb.ID).
+			SetName(jb.Name).
+			SetCommand(jb.Command).
+			SetRunUser(jb.User).
+			SetRules(rules).
+			SetPause(jb.Pause).
+			SetTimeout(jb.Timeout).
+			SetParallels(jb.Parallels).
+			SetRetry(jb.Retry).
+			SetRetryInterval(jb.Interval).
+			SetKind(jb.Kind).
+			SetAvgTime(jb.AvgTime).
+			SetFailNotify(jb.FailNotify).
+			SetTo(to).
+			SetLogExpiration(jb.LogExpiration).
+			SetVersion(1).
+			Save(ctx)
+	case err != nil:
+		return err
+	default:
+		typ = EventModify
+		saved, err = tx.Job.UpdateOneID(existing.ID).
+			SetName(jb.Name).
+			SetCommand(jb.Command).
+			SetRunUser(jb.User).
+			SetRules(rules).
+			SetPause(jb.Pause).
+			SetTimeout(jb.Timeout).
+			SetParallels(jb.Parallels).
+			SetRetry(jb.Retry).
+			SetRetryInterval(jb.Interval).
+			SetKind(jb.Kind).
+			SetAvgTime(jb.AvgTime).
+			SetFailNotify(jb.FailNotify).
+			SetTo(to).
+			SetLogExpiration(jb.LogExpiration).
+			SetVersion(existing.Version + 1).
+			Save(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	cp := *jb
+	cp.Version = saved.Version
+	if err := appendChange(ctx, tx.Client(), sqlTopicJobs, jb.ID, typ, &cp); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	jb.Version = saved.Version
+	return nil
+}
+
+func (s *sqlJobStore) Update(ctx context.Context, jb *Job, version int64) error {
+	if version == 0 {
+		return s.Put(ctx, jb)
+	}
+	rules, to, err := jobRulesJSON(jb)
+	if err != nil {
+		return err
+	}
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	n, err := tx.Job.Update().
+		Where(job.JobGroupEQ(jb.Group), job.JobIDEQ(jb.ID), job.VersionEQ(version)).
+		SetName(jb.Name).
+		SetCommand(jb.Command).
+		SetRunUser(jb.User).
+		SetRules(rules).
+		SetPause(jb.Pause).
+		SetTimeout(jb.Timeout).
+		SetParallels(jb.Parallels).
+		SetRetry(jb.Retry).
+		SetRetryInterval(jb.Interval).
+		SetKind(jb.Kind).
+		SetAvgTime(jb.AvgTime).
+		SetFailNotify(jb.FailNotify).
+		SetTo(to).
+		SetLogExpiration(jb.LogExpiration).
+		SetVersion(version + 1).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrValueMayChanged
+	}
+	cp := *jb
+	cp.Version = version + 1
+	if err := appendChange(ctx, tx.Client(), sqlTopicJobs, jb.ID, EventModify, &cp); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	jb.Version = version + 1
+	return nil
+}
+
+func (s *sqlJobStore) Delete(ctx context.Context, group, id string) error {
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	n, err := tx.Job.Delete().Where(job.JobGroupEQ(group), job.JobIDEQ(id)).Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		if err := appendChange(ctx, tx.Client(), sqlTopicJobs, id, EventDelete, nil); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *sqlJobStore) Count(ctx context.Context) (int64, error) {
+	n, err := s.backend.client.Job.Query().Count(ctx)
+	return int64(n), err
+}
+
+func (s *sqlJobStore) ListGroups(ctx context.Context) ([]string, error) {
+	rows, err := s.backend.client.Job.Query().All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, 8)
+	groups := make([]string, 0, 8)
+	for _, e := range rows {
+		if !seen[e.JobGroup] {
+			seen[e.JobGroup] = true
+			groups = append(groups, e.JobGroup)
+		}
+	}
+	sort.Strings(groups)
+	return groups, nil
+}
+
+// sqlGroupStore 是 GroupStore 的 SQL 实现。
+type sqlGroupStore struct {
+	backend *sqlBackend
+}
+
+func (s *sqlGroupStore) Get(ctx context.Context, id string) (*Group, error) {
+	e, err := s.backend.client.NodeGroup.Query().Where(nodegroup.GroupIDEQ(id)).Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return entGroupToGroup(e)
+}
+
+func (s *sqlGroupStore) List(ctx context.Context) ([]*Group, error) {
+	rows, err := s.backend.client.NodeGroup.Query().Order(nodegroup.ByGroupID(entsql.OrderAsc())).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groups := make([]*Group, 0, len(rows))
+	for _, e := range rows {
+		g, err := entGroupToGroup(e)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, g)
+	}
+	return groups, nil
+}
+
+func (s *sqlGroupStore) Put(ctx context.Context, g *Group) error {
+	nodeIDs, err := groupNodeIDsJSON(g)
+	if err != nil {
+		return err
+	}
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	existing, err := tx.NodeGroup.Query().Where(nodegroup.GroupIDEQ(g.ID)).Only(ctx)
+	var saved *ent.NodeGroup
+	typ := EventCreate
+	switch {
+	case ent.IsNotFound(err):
+		saved, err = tx.NodeGroup.Create().
+			SetGroupID(g.ID).
+			SetName(g.Name).
+			SetNodeIds(nodeIDs).
+			SetVersion(1).
+			Save(ctx)
+	case err != nil:
+		return err
+	default:
+		typ = EventModify
+		saved, err = tx.NodeGroup.UpdateOneID(existing.ID).
+			SetName(g.Name).
+			SetNodeIds(nodeIDs).
+			SetVersion(existing.Version + 1).
+			Save(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	cp := *g
+	cp.Version = saved.Version
+	if err := appendChange(ctx, tx.Client(), sqlTopicGroups, g.ID, typ, &cp); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	g.Version = saved.Version
+	return nil
+}
+
+func (s *sqlGroupStore) Update(ctx context.Context, g *Group, version int64) error {
+	if version == 0 {
+		return s.Put(ctx, g)
+	}
+	nodeIDs, err := groupNodeIDsJSON(g)
+	if err != nil {
+		return err
+	}
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	n, err := tx.NodeGroup.Update().
+		Where(nodegroup.GroupIDEQ(g.ID), nodegroup.VersionEQ(version)).
+		SetName(g.Name).
+		SetNodeIds(nodeIDs).
+		SetVersion(version + 1).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrValueMayChanged
+	}
+	cp := *g
+	cp.Version = version + 1
+	if err := appendChange(ctx, tx.Client(), sqlTopicGroups, g.ID, EventModify, &cp); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	g.Version = version + 1
+	return nil
+}
+
+func (s *sqlGroupStore) Delete(ctx context.Context, id string) error {
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	n, err := tx.NodeGroup.Delete().Where(nodegroup.GroupIDEQ(id)).Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		if err := appendChange(ctx, tx.Client(), sqlTopicGroups, id, EventDelete, nil); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *sqlGroupStore) Count(ctx context.Context) (int64, error) {
+	n, err := s.backend.client.NodeGroup.Query().Count(ctx)
+	return int64(n), err
+}
+
+// sqlNodeStore 是 NodeStore 的 SQL 实现。
+type sqlNodeStore struct {
+	backend *sqlBackend
+}
+
+func (s *sqlNodeStore) Get(ctx context.Context, id string) (*Node, error) {
+	e, err := s.backend.client.Node.Query().Where(node.NodeIDEQ(id)).Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return nodeFromEnt(e), nil
+}
+
+func (s *sqlNodeStore) List(ctx context.Context) ([]*Node, error) {
+	rows, err := s.backend.client.Node.Query().Order(node.ByNodeID(entsql.OrderAsc())).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]*Node, 0, len(rows))
+	for _, e := range rows {
+		nodes = append(nodes, nodeFromEnt(e))
+	}
+	return nodes, nil
+}
+
+func (s *sqlNodeStore) Upsert(ctx context.Context, n *Node) error {
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	existing, err := tx.Node.Query().Where(node.NodeIDEQ(n.ID)).Only(ctx)
+	switch {
+	case ent.IsNotFound(err):
+		_, err = tx.Node.Create().
+			SetNodeID(n.ID).
+			SetPid(n.PID).
+			SetIP(n.IP).
+			SetHostname(n.Hostname).
+			SetNodeVersion(n.Version).
+			SetNillableUpTime(timePtrIfNotZero(n.UpTime)).
+			SetNillableDownTime(timePtrIfNotZero(n.DownTime)).
+			SetAlived(n.Alived).
+			Save(ctx)
+	case err != nil:
+		return err
+	default:
+		update := tx.Node.UpdateOneID(existing.ID).
+			SetPid(n.PID).
+			SetIP(n.IP).
+			SetHostname(n.Hostname).
+			SetNodeVersion(n.Version).
+			SetAlived(n.Alived)
+		if up := timePtrIfNotZero(n.UpTime); up != nil {
+			update.SetUpTime(*up)
+		} else {
+			update.ClearUpTime()
+		}
+		if down := timePtrIfNotZero(n.DownTime); down != nil {
+			update.SetDownTime(*down)
+		} else {
+			update.ClearDownTime()
+		}
+		_, err = update.Save(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *sqlNodeStore) Delete(ctx context.Context, id string) error {
+	n, err := s.backend.client.Node.Delete().Where(node.NodeIDEQ(id)).Exec(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *sqlNodeStore) IsAlive(ctx context.Context, id string) (bool, error) {
+	n, err := s.backend.client.Node.Query().Where(node.NodeIDEQ(id), node.AlivedEQ(true)).Count(ctx)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// sqlJobLogStore 是 JobLogStore 的 SQL 实现。
+type sqlJobLogStore struct {
+	backend *sqlBackend
+}
+
+func jobLogListSkipLimit(opts LogListOptions) (skip, limit int) {
+	page := max(opts.Page, 1)
+	limit = opts.PageSize
+	if limit < 1 {
+		limit = 50
+	}
+	return (page - 1) * limit, limit
+}
+
+func buildJobLogPredicates(filter JobLogFilter) []predicate.JobLog {
+	preds := make([]predicate.JobLog, 0, 8)
+	textSearch := make([]predicate.JobLog, 0, len(filter.Hostnames)+len(filter.Names))
+
+	for _, k := range filter.Hostnames {
+		if k = strings.TrimSpace(k); k != "" {
+			textSearch = append(textSearch, joblog.HostnameContainsFold(k))
+		}
+	}
+	for _, k := range filter.Names {
+		if k = strings.TrimSpace(k); k != "" {
+			textSearch = append(textSearch, joblog.NameContainsFold(k))
+		}
+	}
+	if len(textSearch) > 0 {
+		preds = append(preds, joblog.Or(textSearch...))
+	}
+	if len(filter.IPs) > 0 {
+		preds = append(preds, joblog.IPIn(filter.IPs...))
+	}
+	if len(filter.JobIDs) > 0 {
+		preds = append(preds, joblog.JobIDIn(filter.JobIDs...))
+	}
+	if !filter.Begin.IsZero() {
+		preds = append(preds, joblog.BeginTimeGTE(filter.Begin))
+	}
+	if !filter.EndExclusive.IsZero() {
+		preds = append(preds, joblog.EndTimeLT(filter.EndExclusive))
+	}
+	if filter.FailedOnly {
+		preds = append(preds, joblog.SuccessEQ(false))
+	}
+	return preds
+}
+
+func buildJobLatestLogPredicates(filter JobLogFilter) []predicate.JobLatestLog {
+	preds := make([]predicate.JobLatestLog, 0, 8)
+	textSearch := make([]predicate.JobLatestLog, 0, len(filter.Hostnames)+len(filter.Names))
+
+	for _, k := range filter.Hostnames {
+		if k = strings.TrimSpace(k); k != "" {
+			textSearch = append(textSearch, joblatestlog.HostnameContainsFold(k))
+		}
+	}
+	for _, k := range filter.Names {
+		if k = strings.TrimSpace(k); k != "" {
+			textSearch = append(textSearch, joblatestlog.NameContainsFold(k))
+		}
+	}
+	if len(textSearch) > 0 {
+		preds = append(preds, joblatestlog.Or(textSearch...))
+	}
+	if len(filter.IPs) > 0 {
+		preds = append(preds, joblatestlog.IPIn(filter.IPs...))
+	}
+	if len(filter.JobIDs) > 0 {
+		preds = append(preds, joblatestlog.JobIDIn(filter.JobIDs...))
+	}
+	if !filter.Begin.IsZero() {
+		preds = append(preds, joblatestlog.BeginTimeGTE(filter.Begin))
+	}
+	if !filter.EndExclusive.IsZero() {
+		preds = append(preds, joblatestlog.EndTimeLT(filter.EndExclusive))
+	}
+	if filter.FailedOnly {
+		preds = append(preds, joblatestlog.SuccessEQ(false))
+	}
+	return preds
+}
+
+func (s *sqlJobLogStore) Get(ctx context.Context, id string) (*JobLog, error) {
+	if id == "" {
+		return nil, ErrInvalidID
+	}
+	e, err := s.backend.client.JobLog.Query().Where(joblog.LogIDEQ(id)).Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return jobLogFromEnt(e), nil
+}
+
+func (s *sqlJobLogStore) List(ctx context.Context, filter JobLogFilter, opts LogListOptions) (list []*JobLog, total int, err error) {
+	preds := buildJobLogPredicates(filter)
+	total, err = s.backend.client.JobLog.Query().Where(preds...).Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	skip, limit := jobLogListSkipLimit(opts)
+	orderOpt := entsql.OrderAsc()
+	if opts.Order == SortDesc {
+		orderOpt = entsql.OrderDesc()
+	}
+	rows, err := s.backend.client.JobLog.Query().
+		Where(preds...).
+		Order(joblog.ByBeginTime(orderOpt), joblog.ByID(orderOpt)).
+		Offset(skip).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	list = make([]*JobLog, len(rows))
+	for i, e := range rows {
+		list[i] = jobLogListFromEnt(e)
+	}
+	return list, total, nil
+}
+
+func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter JobLogFilter, opts LogListOptions) (list []*JobLatestLog, total int, err error) {
+	preds := buildJobLatestLogPredicates(filter)
+	total, err = s.backend.client.JobLatestLog.Query().Where(preds...).Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	skip, limit := jobLogListSkipLimit(opts)
+	orderOpt := entsql.OrderAsc()
+	if opts.Order == SortDesc {
+		orderOpt = entsql.OrderDesc()
+	}
+	rows, err := s.backend.client.JobLatestLog.Query().
+		Where(preds...).
+		Order(joblatestlog.ByBeginTime(orderOpt), joblatestlog.ByID(orderOpt)).
+		Offset(skip).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	list = make([]*JobLatestLog, len(rows))
+	for i, e := range rows {
+		list[i] = jobLatestLogFromEnt(e)
+	}
+	return list, total, nil
+}
+
+func (s *sqlJobLogStore) LatestByJobIDs(ctx context.Context, jobIDs []string) (map[string]*JobLatestLog, error) {
+	m := make(map[string]*JobLatestLog)
+	if len(jobIDs) == 0 {
+		return m, nil
+	}
+	rows, err := s.backend.client.JobLatestLog.Query().
+		Where(joblatestlog.JobIDIn(jobIDs...)).
+		Order(joblatestlog.ByBeginTime(entsql.OrderAsc())).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range rows {
+		latest := jobLatestLogFromEnt(e)
+		m[latest.JobID] = latest
+	}
+	return m, nil
+}
+
+func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
+	if l.ID == "" {
+		l.ID = newRecordID()
+	}
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	create := tx.JobLog.Create().
+		SetLogID(l.ID).
+		SetJobID(l.JobID).
+		SetJobGroup(l.JobGroup).
+		SetRunUser(l.User).
+		SetName(l.Name).
+		SetNodeID(l.Node).
+		SetHostname(l.Hostname).
+		SetIP(l.IP).
+		SetCommand(l.Command).
+		SetOutput(l.Output).
+		SetSuccess(l.Success).
+		SetBeginTime(l.BeginTime).
+		SetEndTime(l.EndTime)
+	if !l.Cleanup.IsZero() {
+		create.SetCleanup(l.Cleanup)
+	}
+	if _, err := create.Save(ctx); err != nil {
+		return err
+	}
+
+	latest, err := tx.JobLatestLog.Query().
+		Where(
+			joblatestlog.NodeIDEQ(l.Node),
+			joblatestlog.HostnameEQ(l.Hostname),
+			joblatestlog.IPEQ(l.IP),
+			joblatestlog.JobIDEQ(l.JobID),
+			joblatestlog.JobGroupEQ(l.JobGroup),
+		).
+		Order(joblatestlog.ByID(entsql.OrderDesc())).
+		First(ctx)
+	switch {
+	case ent.IsNotFound(err):
+		c := tx.JobLatestLog.Create().
+			SetLogID(newRecordID()).
+			SetRefLogID(l.ID).
+			SetJobID(l.JobID).
+			SetJobGroup(l.JobGroup).
+			SetRunUser(l.User).
+			SetName(l.Name).
+			SetNodeID(l.Node).
+			SetHostname(l.Hostname).
+			SetIP(l.IP).
+			SetCommand(l.Command).
+			SetOutput(l.Output).
+			SetSuccess(l.Success).
+			SetBeginTime(l.BeginTime).
+			SetEndTime(l.EndTime)
+		if !l.Cleanup.IsZero() {
+			c.SetCleanup(l.Cleanup)
+		}
+		if _, err := c.Save(ctx); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		u := tx.JobLatestLog.UpdateOneID(latest.ID).
+			SetRefLogID(l.ID).
+			SetRunUser(l.User).
+			SetName(l.Name).
+			SetCommand(l.Command).
+			SetOutput(l.Output).
+			SetSuccess(l.Success).
+			SetBeginTime(l.BeginTime).
+			SetEndTime(l.EndTime)
+		if l.Cleanup.IsZero() {
+			u.ClearCleanup()
+		} else {
+			u.SetCleanup(l.Cleanup)
+		}
+		if _, err := u.Save(ctx); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *sqlJobLogStore) Cleanup(ctx context.Context, now time.Time, expiration time.Duration) error {
+	cutoff := now.Add(-expiration)
+	_, err := s.backend.client.JobLog.Delete().
+		Where(joblog.Or(
+			joblog.And(joblog.CleanupNotNil(), joblog.CleanupLTE(now)),
+			joblog.And(joblog.CleanupIsNil(), joblog.EndTimeLTE(cutoff)),
+		)).
+		Exec(ctx)
+	return err
+}
+
+func (s *sqlJobLogStore) UpdateNodeRefs(ctx context.Context, update LogNodeRefUpdate) error {
+	if update.NewNodeID == "" && update.Hostname == "" && update.IP == "" {
+		return nil
+	}
+	buildLogUpdate := func() *ent.JobLogUpdate {
+		u := s.backend.client.JobLog.Update().Where(joblog.NodeIDEQ(update.OldNodeID))
+		if update.NewNodeID != "" {
+			u.SetNodeID(update.NewNodeID)
+		}
+		if update.Hostname != "" {
+			u.SetHostname(update.Hostname)
+		}
+		if update.IP != "" {
+			u.SetIP(update.IP)
+		}
+		return u
+	}
+	buildLatestUpdate := func() *ent.JobLatestLogUpdate {
+		u := s.backend.client.JobLatestLog.Update().Where(joblatestlog.NodeIDEQ(update.OldNodeID))
+		if update.NewNodeID != "" {
+			u.SetNodeID(update.NewNodeID)
+		}
+		if update.Hostname != "" {
+			u.SetHostname(update.Hostname)
+		}
+		if update.IP != "" {
+			u.SetIP(update.IP)
+		}
+		return u
+	}
+	_, err1 := buildLogUpdate().Save(ctx)
+	_, err2 := buildLatestUpdate().Save(ctx)
+	return errors.Join(err1, err2)
+}
+
+func (s *sqlJobLogStore) EnsureIndex(ctx context.Context) error {
+	return nil
+}
+
+// sqlAccountStore 是 AccountStore 的 SQL 实现。
+type sqlAccountStore struct {
+	backend *sqlBackend
+}
+
+func (s *sqlAccountStore) List(ctx context.Context, query AccountQuery) ([]*Account, error) {
+	q := s.backend.client.Account.Query()
+	if query.Role != 0 {
+		q = q.Where(account.RoleEQ(int(query.Role)))
+	}
+	if query.Status != 0 {
+		q = q.Where(account.StatusEQ(int(query.Status)))
+	}
+	rows, err := q.Order(account.ByAccountID(entsql.OrderAsc())).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]*Account, len(rows))
+	for i, e := range rows {
+		list[i] = accountFromEnt(e)
+	}
+	return list, nil
+}
+
+func (s *sqlAccountStore) GetByEmail(ctx context.Context, email string) (*Account, error) {
+	e, err := s.backend.client.Account.Query().Where(account.EmailEQ(email)).Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return accountFromEnt(e), nil
+}
+
+func (s *sqlAccountStore) Create(ctx context.Context, a *Account) error {
+	if a.ID == "" {
+		a.ID = newRecordID()
+	}
+	if a.CreateTime.IsZero() {
+		a.CreateTime = time.Now()
+	}
+	_, err := s.backend.client.Account.Create().
+		SetAccountID(a.ID).
+		SetRole(int(a.Role)).
+		SetEmail(a.Email).
+		SetPassword(a.Password).
+		SetSalt(a.Salt).
+		SetStatus(int(a.Status)).
+		SetSession(a.Session).
+		SetUnchangeable(a.Unchangeable).
+		SetCreateTime(a.CreateTime).
+		Save(ctx)
+	return err
+}
+
+func (s *sqlAccountStore) Update(ctx context.Context, email string, update AccountUpdate) error {
+	if update.Empty() {
+		return nil
+	}
+	u := s.backend.client.Account.Update().Where(account.EmailEQ(email))
+	if update.Email != nil {
+		u.SetEmail(*update.Email)
+	}
+	if update.Role != nil {
+		u.SetRole(int(*update.Role))
+	}
+	if update.Status != nil {
+		u.SetStatus(int(*update.Status))
+	}
+	if update.Password != nil {
+		u.SetPassword(*update.Password)
+	}
+	if update.Salt != nil {
+		u.SetSalt(*update.Salt)
+	}
+	if update.Session != nil {
+		u.SetSession(*update.Session)
+	}
+	n, err := u.Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *sqlAccountStore) Ban(ctx context.Context, email string) error {
+	status := UserBanned
+	return s.Update(ctx, email, AccountUpdate{Status: &status})
+}
+
+func (s *sqlAccountStore) EnsureIndex(ctx context.Context) error {
+	return nil
+}
+
+// sqlSessionStore 是 SessionStore 的 SQL 实现。
+type sqlSessionStore struct {
+	backend *sqlBackend
+}
+
+func (s *sqlSessionStore) Get(ctx context.Context, key string) ([]byte, error) {
+	e, err := s.backend.client.Session.Query().Where(session.SessionKeyEQ(key)).Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if !e.ExpireAt.After(time.Now()) {
+		_, _ = s.backend.client.Session.Delete().Where(session.IDEQ(e.ID)).Exec(ctx)
+		return nil, ErrNotFound
+	}
+	data := make([]byte, len(e.Data))
+	copy(data, e.Data)
+	return data, nil
+}
+
+func (s *sqlSessionStore) Put(ctx context.Context, key string, data []byte, ttl time.Duration) error {
+	if ttl <= 0 {
+		ttl = time.Second
+	}
+	expireAt := time.Now().Add(ttl)
+	tx, err := s.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	existing, err := tx.Session.Query().Where(session.SessionKeyEQ(key)).Only(ctx)
+	switch {
+	case ent.IsNotFound(err):
+		_, err = tx.Session.Create().
+			SetSessionKey(key).
+			SetData(data).
+			SetExpireAt(expireAt).
+			Save(ctx)
+	case err != nil:
+		return err
+	default:
+		_, err = tx.Session.UpdateOneID(existing.ID).
+			SetData(data).
+			SetExpireAt(expireAt).
+			Save(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *sqlSessionStore) Delete(ctx context.Context, key string) error {
+	_, err := s.backend.client.Session.Delete().Where(session.SessionKeyEQ(key)).Exec(ctx)
+	return err
+}
+
+// sqlStatStore 是 StatStore 的 SQL 实现。
+type sqlStatStore struct {
+	backend *sqlBackend
+}
+
+func (s *sqlStatStore) JobStat(ctx context.Context) (*StatExecuted, error) {
+	e, err := s.backend.client.Stat.Query().Where(stat.NameEQ("job")).First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return statFromEnt(e), nil
+}
+
+func (s *sqlStatStore) JobDailyStats(ctx context.Context, begin, end time.Time) ([]*StatExecuted, error) {
+	const oneDay = time.Hour * 24
+	dateList := make([]string, 0, 8)
+	cur := begin
+	for {
+		dateList = append(dateList, cur.Format("2006-01-02"))
+		cur = cur.Add(oneDay)
+		if cur.After(end) {
+			break
+		}
+	}
+	rows, err := s.backend.client.Stat.Query().
+		Where(stat.NameEQ("job-day"), stat.DateIn(dateList...)).
+		Order(stat.ByDate(entsql.OrderAsc())).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]*StatExecuted, len(rows))
+	for i, e := range rows {
+		list[i] = statFromEnt(e)
+	}
+	return list, nil
+}
+
+func (s *sqlStatStore) IncrJobStat(ctx context.Context, date string, success bool) error {
+	var succ, fail int64
+	if success {
+		succ = 1
+	} else {
+		fail = 1
+	}
+	err1 := s.incrStat(ctx, "job-day", date, succ, fail)
+	if err1 != nil {
+		err1 = fmt.Errorf("increase stat.job %w", err1)
+	}
+	err2 := s.incrStat(ctx, "job", "", succ, fail)
+	if err2 != nil {
+		err2 = fmt.Errorf("increase stat.job %w", err2)
+	}
+	return errors.Join(err1, err2)
+}
+
+func (s *sqlStatStore) incrStat(ctx context.Context, name, date string, success, failed int64) error {
+	var query string
+	switch s.backend.dialect {
+	case "mysql":
+		query = "INSERT INTO `stats` (`name`, `date`, `total`, `successed`, `failed`) VALUES (?, ?, 1, ?, ?) " +
+			"ON DUPLICATE KEY UPDATE `total` = `total` + 1, `successed` = `successed` + VALUES(`successed`), `failed` = `failed` + VALUES(`failed`)"
+	case "postgres":
+		query = `INSERT INTO "stats" ("name", "date", "total", "successed", "failed") VALUES ($1, $2, 1, $3, $4) ` +
+			`ON CONFLICT ("name", "date") DO UPDATE SET "total" = "total" + 1, "successed" = "successed" + EXCLUDED."successed", "failed" = "failed" + EXCLUDED."failed"`
+	default:
+		query = `INSERT INTO "stats" ("name", "date", "total", "successed", "failed") VALUES (?, ?, 1, ?, ?) ` +
+			`ON CONFLICT ("name", "date") DO UPDATE SET "total" = "total" + 1, "successed" = "successed" + excluded."successed", "failed" = "failed" + excluded."failed"`
+	}
+	_, err := s.backend.db.ExecContext(ctx, query, name, date, success, failed)
+	return err
+}

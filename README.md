@@ -31,7 +31,7 @@ We encourage you to try it, it's easy to use, see how it works for you. We belie
                                                   |
                                      --------------------------
            (add/del/update/exec jobs)|                        |(query job exec result)
-                                   [etcd]                 [mongodb]
+                              [SQL: sqlite3/mysql/pg]         |
                                      |                        ^
                             --------------------              |
                             |        |         |              |
@@ -79,12 +79,11 @@ sh scripts/build.sh
 
 ### Run
 
-1. Install [MongoDB](http://docs.mongodb.org/manual/installation/)
-2. Install [etcd3](https://github.com/coreos/etcd)
-3. Open and update Etcd(`conf/etcd.json`) and MongoDB(`conf/db.json`) configurations
-4. Start cronnode: `./cronnode -conf conf/base.json`, start cronweb: `./cronweb -conf conf/base.json`
-5. Open `http://127.0.0.1:7079` in browser
-6. Login with username `admin@admin.com` and password `admin`
+1. Prepare a SQL database: `sqlite3` (single-machine deployment only), `mysql`, or `postgres`
+2. Update the SQL configuration in `conf/sql.json` (see `conf/files/sql.json.sample`; SQLite3 cannot be shared across machines, use MySQL/PostgreSQL for a multi-node cluster)
+3. Start cronnode: `./cronnode -conf conf/base.json`, start cronweb: `./cronweb -conf conf/base.json`
+4. Open `http://127.0.0.1:7079` in browser
+5. Login with username `admin@admin.com` and password `admin`
 
 ## Screenshot
 

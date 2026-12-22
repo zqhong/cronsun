@@ -1,7 +1,6 @@
 .DEFAULT_GOAL := help
 
 GOAMD64 ?= v3
-DOCKER_COMPOSE ?= docker-compose
 
 .PHONY: help build ui release test test-race test-integration cover vet lint lint-fix fmt clean
 
@@ -23,8 +22,7 @@ test: ## 运行全部测试
 test-race: ## 运行全部测试并开启竞态检测
 	go test -race ./...
 
-test-integration: ## 启动 etcd/mongo 并运行接口级集成测试
-	$(DOCKER_COMPOSE) up -d --wait
+test-integration: ## 使用 SQLite 运行接口级集成测试
 	go test -tags=integration -count=1 ./web/...
 
 cover: ## 运行全部测试并生成覆盖率报告（dist/cover.html）

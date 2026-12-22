@@ -7,7 +7,7 @@ import (
 )
 
 // Repository 聚合持久化仓储接口。
-// 业务层只依赖这里的接口，具体实现可以是 etcd/mongo，也可以是后续的 SQL 存储。
+// 业务层只依赖这里的接口，当前默认实现为基于 ent 的 SQL 存储（sqlite3/mysql/postgres）。
 type Repository struct {
 	Jobs     JobStore
 	Groups   GroupStore

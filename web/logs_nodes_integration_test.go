@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,10 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/mgo.v2/bson"
 
 	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/conf"
 )
 
 func TestIntegrationJobLogs(t *testing.T) {
@@ -23,7 +22,7 @@ func TestIntegrationJobLogs(t *testing.T) {
 
 	now := time.Now().Truncate(time.Second)
 	l1 := &cronsun.JobLog{
-		ID:        bson.NewObjectId().Hex(),
+		ID:        cronsun.NextID(),
 		JobID:     "job-a",
 		JobGroup:  "g1",
 		Name:      "Alpha Job",
@@ -37,7 +36,7 @@ func TestIntegrationJobLogs(t *testing.T) {
 		EndTime:   now.Add(-48*time.Hour + time.Minute),
 	}
 	l2 := &cronsun.JobLog{
-		ID:        bson.NewObjectId().Hex(),
+		ID:        cronsun.NextID(),
 		JobID:     "job-b",
 		JobGroup:  "g1",
 		Name:      "Beta Job",
@@ -51,7 +50,7 @@ func TestIntegrationJobLogs(t *testing.T) {
 		EndTime:   now.Add(-24*time.Hour + 2*time.Minute),
 	}
 	l3 := &cronsun.JobLog{
-		ID:        bson.NewObjectId().Hex(),
+		ID:        cronsun.NextID(),
 		JobID:     "job-a",
 		JobGroup:  "g1",
 		Name:      "Alpha Job",
@@ -69,9 +68,9 @@ func TestIntegrationJobLogs(t *testing.T) {
 	}
 
 	latest1 := &cronsun.JobLatestLog{RefLogID: l3.ID, JobLog: *l3}
-	latest1.ID = bson.NewObjectId().Hex()
+	latest1.ID = cronsun.NextID()
 	latest2 := &cronsun.JobLatestLog{RefLogID: l2.ID, JobLog: *l2}
-	latest2.ID = bson.NewObjectId().Hex()
+	latest2.ID = cronsun.NextID()
 	insertJobLatestLogDoc(t, latest1)
 	insertJobLatestLogDoc(t, latest2)
 
@@ -151,8 +150,8 @@ func TestIntegrationJobLogs(t *testing.T) {
 	assert.Empty(t, pager.List[0].Command)
 	assert.Equal(t, "Alpha Job", pager.List[0].Name)
 
-	expectJSONString(t, admin.get("/v1/log/not-an-id"), http.StatusBadRequest, "invalid ObjectId.")
-	expectNull(t, admin.get("/v1/log/"+bson.NewObjectId().Hex()), http.StatusNotFound)
+	expectNull(t, admin.get("/v1/log/not-an-id"), http.StatusNotFound)
+	expectNull(t, admin.get("/v1/log/"+cronsun.NextID()), http.StatusNotFound)
 
 	r := admin.get("/v1/log/" + l1.ID)
 	r.expect(t, http.StatusOK)
@@ -177,9 +176,11 @@ func TestIntegrationNodes(t *testing.T) {
 		ID: "10.0.0.2", PID: "222", IP: "10.0.0.2", Hostname: "host2",
 		Version: "v1", UpTime: now, Alived: false,
 	}
-	require.NoError(t, cronsun.GetDb().Insert(cronsun.CollNode, n1, n2))
-	_, err := cronsun.DefalutClient.Put(conf.Config.Node+n1.ID, n1.PID)
-	require.NoError(t, err)
+	ctx := context.Background()
+	repo := cronsun.DefaultRepository()
+	require.NoError(t, repo.Nodes.Upsert(ctx, n1))
+	require.NoError(t, repo.Nodes.Upsert(ctx, n2))
+	require.NoError(t, cronsun.DefaultCoordinator().PutNodePresence(ctx, n1.ID, n1.PID, nil))
 
 	r := admin.get("/v1/nodes")
 	r.expect(t, http.StatusOK)
@@ -331,15 +332,14 @@ func TestIntegrationOverview(t *testing.T) {
 
 		today := now.Format("2006-01-02")
 		yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
-		require.NoError(t, cronsun.GetDb().Upsert(cronsun.CollStat,
-			bson.M{"name": "job"},
-			bson.M{"name": "job", "total": 7, "successed": 5, "failed": 2}))
-		require.NoError(t, cronsun.GetDb().Upsert(cronsun.CollStat,
-			bson.M{"name": "job-day", "date": today},
-			bson.M{"name": "job-day", "date": today, "total": 3, "successed": 2, "failed": 1}))
-		require.NoError(t, cronsun.GetDb().Upsert(cronsun.CollStat,
-			bson.M{"name": "job-day", "date": yesterday},
-			bson.M{"name": "job-day", "date": yesterday, "total": 4, "successed": 3, "failed": 1}))
+		client := cronsun.GetSQLStorage().Client()
+		ctx := context.Background()
+		_, err := client.Stat.Create().SetName("job").SetDate("").SetTotal(7).SetSuccessed(5).SetFailed(2).Save(ctx)
+		require.NoError(t, err)
+		_, err = client.Stat.Create().SetName("job-day").SetDate(today).SetTotal(3).SetSuccessed(2).SetFailed(1).Save(ctx)
+		require.NoError(t, err)
+		_, err = client.Stat.Create().SetName("job-day").SetDate(yesterday).SetTotal(4).SetSuccessed(3).SetFailed(1).Save(ctx)
+		require.NoError(t, err)
 
 		r := admin.get("/v1/info/overview")
 		r.expect(t, http.StatusOK)

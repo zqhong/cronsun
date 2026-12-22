@@ -31,7 +31,7 @@
                                                   |
                                      --------------------------
            (add/del/update/exec jobs)|                        |(query job exec result)
-                                   [etcd]                 [mongodb]
+                              [SQL: sqlite3/mysql/pg]         |
                                      |                        ^
                             --------------------              |
                             |        |         |              |
@@ -81,12 +81,11 @@ sh scripts/build.sh
 
 ### 运行
 
-1. 安装 [MongoDB](http://docs.mongodb.org/manual/installation/)
-2. 安装 [etcd3](https://github.com/coreos/etcd)
-3. 修改 `conf` 相关的配置
-4. 在任务结点启动 `./cronnode -conf conf/base.json`，在管理结点启动 `./cronweb -conf conf/base.json`
-5. 访问管理界面 `http://127.0.0.1:7079/ui/`
-6. 使用用户名 `admin@admin.com` 和密码 `admin` 进行登录
+1. 准备 SQL 数据库：`sqlite3`（仅支持单机部署）、`mysql` 或 `postgres`
+2. 修改 `conf/sql.json` 中的数据库配置（参考 `conf/files/sql.json.sample`；SQLite3 是本地文件锁，不支持跨机器共享，多节点集群必须使用 MySQL 或 PostgreSQL）
+3. 在任务结点启动 `./cronnode -conf conf/base.json`，在管理结点启动 `./cronweb -conf conf/base.json`
+4. 访问管理界面 `http://127.0.0.1:7079/ui/`
+5. 使用用户名 `admin@admin.com` 和密码 `admin` 进行登录
 
 ### 关于后台权限
 

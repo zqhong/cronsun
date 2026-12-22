@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,8 +21,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	clientv3 "go.etcd.io/etcd/client/v3"
-	"gopkg.in/mgo.v2/bson"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
@@ -39,13 +38,16 @@ func TestMain(m *testing.M) {
 }
 
 func setupAndRun(m *testing.M) (int, error) {
-	etcdEndpoint := envOr("CRONSUN_TEST_ETCD_ENDPOINT", "http://127.0.0.1:2379")
-	mongoHost := envOr("CRONSUN_TEST_MONGO_HOST", "127.0.0.1:27017")
-
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	basePrefix := "/cronsun-it-" + suffix
-	dbName := "cronsun_it_" + suffix
 
+	tmpDir, err := os.MkdirTemp("", "cronsun-it-*")
+	if err != nil {
+		return 1, err
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	dbFile := filepath.Join(tmpDir, "cronsun.db")
 	cfg := map[string]any{
 		"Web": map[string]any{
 			"BindAddr": "127.0.0.1:0",
@@ -73,14 +75,9 @@ func setupAndRun(m *testing.M) (int, error) {
 		"ProcTtl":    600,
 		"ProcReq":    5,
 		"LockTtl":    600,
-		"Etcd": map[string]any{
-			"Endpoints":   splitCSV(etcdEndpoint),
-			"DialTimeout": 5,
-		},
-		"Mgo": map[string]any{
-			"Hosts":    splitCSV(mongoHost),
-			"Database": dbName,
-			"Timeout":  15,
+		"Sql": map[string]any{
+			"Driver": "sqlite3",
+			"DSN":    dbFile,
 		},
 		"Mail": map[string]any{
 			"Enable":    false,
@@ -94,12 +91,6 @@ func setupAndRun(m *testing.M) (int, error) {
 		},
 	}
 
-	tmpDir, err := os.MkdirTemp("", "cronsun-it-*")
-	if err != nil {
-		return 1, err
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return 1, err
@@ -110,7 +101,7 @@ func setupAndRun(m *testing.M) (int, error) {
 	}
 
 	if err := cronsun.Init(confFile, false); err != nil {
-		return 1, fmt.Errorf("initialize cronsun with etcd(%s) and mongo(%s): %w", etcdEndpoint, mongoHost, err)
+		return 1, fmt.Errorf("initialize cronsun with sqlite(%s): %w", dbFile, err)
 	}
 	EnsureJobLogIndex()
 
@@ -121,10 +112,7 @@ func setupAndRun(m *testing.M) (int, error) {
 	testServer = httptest.NewServer(srv.Handler)
 	defer func() {
 		testServer.Close()
-		_, _ = cronsun.DefalutClient.Delete(basePrefix+"/", clientv3.WithPrefix())
-		_ = cronsun.GetDb().Session.DB(dbName).DropDatabase()
-		_ = cronsun.DefalutClient.Close()
-		cronsun.GetDb().Close()
+		_ = cronsun.CloseSQL()
 	}()
 
 	return m.Run(), nil
@@ -257,85 +245,62 @@ func resetTestState(t *testing.T) {
 	conf.Config.Web.LogCleaner.EveryMinute = 0
 	conf.Config.Web.LogCleaner.ExpirationDays = 3
 
-	for _, prefix := range []string{
-		conf.Config.Node,
-		conf.Config.Proc,
-		conf.Config.Cmd,
-		conf.Config.Once,
-		conf.Config.Csctl,
-		conf.Config.Lock,
-		conf.Config.Group,
-		conf.Config.Noticer,
-		conf.Config.Web.Session.StorePrefixPath,
-	} {
-		_, err := cronsun.DefalutClient.Delete(prefix, clientv3.WithPrefix())
-		require.NoError(t, err)
-	}
-
-	db := cronsun.GetDb().DB(conf.Config.Mgo.Database)
-	for _, coll := range []string{
-		cronsun.CollAccount,
-		cronsun.CollNode,
-		cronsun.CollJobLog,
-		cronsun.CollJobLatestLog,
-		cronsun.CollStat,
-	} {
-		_, err := db.C(coll).RemoveAll(bson.M{})
-		require.NoError(t, err)
-	}
-
+	require.NoError(t, cronsun.GetSQLStorage().Reset(context.Background()))
 	EnsureJobLogIndex()
 	require.NoError(t, checkAuthBasicData())
 }
 
 func insertJobLogDoc(t *testing.T, l *cronsun.JobLog) {
 	t.Helper()
-	require.True(t, bson.IsObjectIdHex(l.ID), "job log id should be a valid ObjectId hex")
-	doc := bson.M{
-		"_id":       bson.ObjectIdHex(l.ID),
-		"jobId":     l.JobID,
-		"jobGroup":  l.JobGroup,
-		"user":      l.User,
-		"name":      l.Name,
-		"node":      l.Node,
-		"hostname":  l.Hostname,
-		"ip":        l.IP,
-		"command":   l.Command,
-		"output":    l.Output,
-		"success":   l.Success,
-		"beginTime": l.BeginTime,
-		"endTime":   l.EndTime,
+	if l.ID == "" {
+		l.ID = cronsun.NextID()
 	}
+	create := cronsun.GetSQLStorage().Client().JobLog.Create().
+		SetLogID(l.ID).
+		SetJobID(l.JobID).
+		SetJobGroup(l.JobGroup).
+		SetRunUser(l.User).
+		SetName(l.Name).
+		SetNodeID(l.Node).
+		SetHostname(l.Hostname).
+		SetIP(l.IP).
+		SetCommand(l.Command).
+		SetOutput(l.Output).
+		SetSuccess(l.Success).
+		SetBeginTime(l.BeginTime).
+		SetEndTime(l.EndTime)
 	if !l.Cleanup.IsZero() {
-		doc["cleanup"] = l.Cleanup
+		create.SetCleanup(l.Cleanup)
 	}
-	require.NoError(t, cronsun.GetDb().Insert(cronsun.CollJobLog, doc))
+	_, err := create.Save(context.Background())
+	require.NoError(t, err)
 }
 
 func insertJobLatestLogDoc(t *testing.T, l *cronsun.JobLatestLog) {
 	t.Helper()
-	doc := bson.M{
-		"jobId":     l.JobID,
-		"jobGroup":  l.JobGroup,
-		"user":      l.User,
-		"name":      l.Name,
-		"node":      l.Node,
-		"hostname":  l.Hostname,
-		"ip":        l.IP,
-		"command":   l.Command,
-		"output":    l.Output,
-		"success":   l.Success,
-		"beginTime": l.BeginTime,
-		"endTime":   l.EndTime,
-		"refLogId":  l.RefLogID,
+	if l.ID == "" {
+		l.ID = cronsun.NextID()
 	}
+	create := cronsun.GetSQLStorage().Client().JobLatestLog.Create().
+		SetLogID(l.ID).
+		SetRefLogID(l.RefLogID).
+		SetJobID(l.JobID).
+		SetJobGroup(l.JobGroup).
+		SetRunUser(l.User).
+		SetName(l.Name).
+		SetNodeID(l.Node).
+		SetHostname(l.Hostname).
+		SetIP(l.IP).
+		SetCommand(l.Command).
+		SetOutput(l.Output).
+		SetSuccess(l.Success).
+		SetBeginTime(l.BeginTime).
+		SetEndTime(l.EndTime)
 	if !l.Cleanup.IsZero() {
-		doc["cleanup"] = l.Cleanup
+		create.SetCleanup(l.Cleanup)
 	}
-	if bson.IsObjectIdHex(l.ID) {
-		doc["_id"] = bson.ObjectIdHex(l.ID)
-	}
-	require.NoError(t, cronsun.GetDb().Insert(cronsun.CollJobLatestLog, doc))
+	_, err := create.Save(context.Background())
+	require.NoError(t, err)
 }
 
 func disableAuth(t *testing.T) {

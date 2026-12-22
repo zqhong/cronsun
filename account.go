@@ -7,8 +7,6 @@ import (
 
 const (
 	CollAccount = "account"
-
-	accountEmailField = "email"
 )
 
 type Account struct {
