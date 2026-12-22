@@ -35,6 +35,23 @@ const (
 	KindInterval // 一个任务执行间隔内允许执行一次
 )
 
+// 以下依赖用于隔离存储与网络，便于测试核心调度逻辑。
+var (
+	createJobLog = CreateJobLog
+	grantLease   = func(ttl int64) (*client.LeaseGrantResponse, error) {
+		return DefalutClient.Grant(ttl)
+	}
+	getLock = func(key string, id client.LeaseID) (bool, error) {
+		return DefalutClient.GetLock(key, id)
+	}
+	revokeLease = func(id client.LeaseID) (*client.LeaseRevokeResponse, error) {
+		return DefalutClient.Revoke(id)
+	}
+	keepAliveOnce = func(id client.LeaseID) (*client.LeaseKeepAliveResponse, error) {
+		return DefalutClient.KeepAliveOnce(id)
+	}
+)
+
 var jobRuleParser = cron.NewParser(
 	cron.SecondOptional | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor,
 )
@@ -105,14 +122,12 @@ type locker struct {
 
 func (l *locker) keepAlive() {
 	duration := time.Duration(l.ttl)*time.Second - 500*time.Millisecond
-	l.timer = time.NewTimer(duration)
 	for {
 		select {
 		case <-l.done:
 			return
 		case <-l.timer.C:
-			_, err := DefalutClient.KeepAliveOnce(l.lID)
-			if err != nil {
+			if _, err := keepAliveOnce(l.lID); err != nil {
 				log.Warnf("lock keep alive err: %s", err.Error())
 				return
 			}
@@ -127,8 +142,10 @@ func (l *locker) unlock() {
 	}
 
 	close(l.done)
-	l.timer.Stop()
-	if _, err := DefalutClient.Revoke(l.lID); err != nil {
+	if l.timer != nil {
+		l.timer.Stop()
+	}
+	if _, err := revokeLease(l.lID); err != nil {
 		log.Warnf("unlock revoke err: %s", err.Error())
 	}
 }
@@ -257,13 +274,13 @@ func (c *Cmd) lock() *locker {
 		return nil
 	}
 
-	resp, err := DefalutClient.Grant(lk.ttl)
+	resp, err := grantLease(lk.ttl)
 	if err != nil {
 		log.Infof("job[%s] didn't get a lock, err: %s", c.Key(), err.Error())
 		return nil
 	}
 
-	ok, err := DefalutClient.GetLock(c.Job.ID, resp.ID)
+	ok, err := getLock(c.Job.ID, resp.ID)
 	if err != nil {
 		log.Infof("job[%s] didn't get a lock, err: %s", c.Key(), err.Error())
 		return nil
@@ -275,6 +292,8 @@ func (c *Cmd) lock() *locker {
 
 	lk.lID = resp.ID
 	if lk.kind == KindAlone {
+		// 同步创建 timer，避免 unlock 与 keepAlive 并发访问 timer 产生竞态。
+		lk.timer = time.NewTimer(time.Duration(lk.ttl)*time.Second - 500*time.Millisecond)
 		go lk.keepAlive()
 	}
 	return lk
@@ -578,12 +597,12 @@ func (j *Job) Check() error {
 
 // 执行结果写入 mongoDB
 func (j *Job) Success(t time.Time, out string) {
-	CreateJobLog(j, t, out, true)
+	createJobLog(j, t, out, true)
 }
 
 func (j *Job) Fail(t time.Time, msg string) {
 	j.Notify(t, msg)
-	CreateJobLog(j, t, msg, false)
+	createJobLog(j, t, msg, false)
 }
 
 func (j *Job) Notify(t time.Time, msg string) {
