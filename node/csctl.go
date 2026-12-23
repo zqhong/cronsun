@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/log"
@@ -18,10 +19,21 @@ func (n *Node) executCsctlCmd(key, value []byte) error {
 	return n.executCsctl(cmd)
 }
 
+func (n *Node) csctlMatchNode(cmd *cronsun.CsctlCmd) bool {
+	if len(cmd.Include) > 0 && !slices.Contains(cmd.Include, n.ID) {
+		return false
+	}
+	return !slices.Contains(cmd.Exclude, n.ID)
+}
+
 func (n *Node) executCsctl(cmd *cronsun.CsctlCmd) error {
 	if cmd == nil || cronsun.NodeCmdMax <= cmd.Cmd || cmd.Cmd <= cronsun.NodeCmdUnknown {
 		log.Warnf("invalid csctl command: %+v", cmd)
 		return cronsun.ErrInvalidNodeCmd
+	}
+	if !n.csctlMatchNode(cmd) {
+		log.Infof("%s skip csctl command[%s], include=%v exclude=%v", n.String(), cmd.Cmd.String(), cmd.Include, cmd.Exclude)
+		return nil
 	}
 
 	switch cmd.Cmd {

@@ -240,10 +240,10 @@ func withQuery(path string, values url.Values) string {
 
 func resetTestState(t *testing.T) {
 	t.Helper()
-	conf.Config.Web.Auth.Enabled = true
-	conf.Config.Mail.Enable = false
-	conf.Config.Web.LogCleaner.EveryMinute = 0
-	conf.Config.Web.LogCleaner.ExpirationDays = 3
+	conf.Get().Web.Auth.Enabled = true
+	conf.Get().Mail.Enable = false
+	conf.Get().Web.LogCleaner.EveryMinute = 0
+	conf.Get().Web.LogCleaner.ExpirationDays = 3
 
 	require.NoError(t, cronsun.GetSQLStorage().Reset(context.Background()))
 	EnsureJobLogIndex()
@@ -305,8 +305,8 @@ func insertJobLatestLogDoc(t *testing.T, l *cronsun.JobLatestLog) {
 
 func disableAuth(t *testing.T) {
 	t.Helper()
-	conf.Config.Web.Auth.Enabled = false
-	t.Cleanup(func() { conf.Config.Web.Auth.Enabled = true })
+	conf.Get().Web.Auth.Enabled = false
+	t.Cleanup(func() { conf.Get().Web.Auth.Enabled = true })
 }
 
 type sessionInfo struct {

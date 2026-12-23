@@ -59,70 +59,48 @@ var RestoreCmd = &cobra.Command{
 	},
 }
 
-var (
-	keyLenBuf = make([]byte, 2)
-	valLenBuf = make([]byte, 4)
-	keyBuf    = make([]byte, 256)
-	valBuf    = make([]byte, 1024)
-)
-
-func fixRead(r io.Reader, p []byte) (int, error) {
-	valLen, readLen := len(p), 0
-	for readLen != valLen {
-		n, err := r.Read(p[readLen:])
-		readLen += n
-		if err != nil {
-			return readLen, err
-		}
-	}
-	return readLen, nil
-}
-
 func restoreKvs(r io.Reader, kind string, repo *cronsun.Repository) error {
+	var keyLenBuf [2]byte
+	var valLenBuf [4]byte
 	for {
 		// read length of key
-		n, err := fixRead(r, keyLenBuf)
-		if errors.Is(err, io.EOF) {
-			if n != 0 {
-				return errors.New("unexcepted data, the file may broken")
-			}
-			break
+		n, err := io.ReadFull(r, keyLenBuf[:])
+		if errors.Is(err, io.EOF) && n == 0 {
+			return nil
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return errors.New("unexpected data, the file may be broken")
 		}
 		if err != nil {
 			return err
 		}
-		keyLen := binary.LittleEndian.Uint16(keyLenBuf)
+		keyLen := binary.LittleEndian.Uint16(keyLenBuf[:])
 
 		// read key
-		if _, err = fixRead(r, keyBuf[:keyLen]); err != nil {
-			return err
+		key := make([]byte, keyLen)
+		if _, err = io.ReadFull(r, key); err != nil {
+			return fmt.Errorf("read key: %w", err)
 		}
-		key := string(keyBuf[:keyLen])
 
 		// read length of value
-		if _, err = fixRead(r, valLenBuf); err != nil {
-			return err
+		if _, err = io.ReadFull(r, valLenBuf[:]); err != nil {
+			return fmt.Errorf("read value length: %w", err)
 		}
-		valLen := binary.LittleEndian.Uint32(valLenBuf)
+		valLen := binary.LittleEndian.Uint32(valLenBuf[:])
 
 		// read value
-		if len(valBuf) < int(valLen) {
-			valBuf = make([]byte, valLen*2)
+		value := make([]byte, valLen)
+		if _, err = io.ReadFull(r, value); err != nil {
+			return fmt.Errorf("read value: %w", err)
 		}
-		if _, err = fixRead(r, valBuf[:valLen]); err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		value := valBuf[:valLen]
 
-		if err := restoreEntry(kind, key, value, repo); err != nil {
+		if err := restoreEntry(kind, string(key), value, repo); err != nil {
 			fmt.Println("[Error] restore err:", err)
 			fmt.Println("\tKind: ", kind)
-			fmt.Println("\tKey: ", key)
+			fmt.Println("\tKey: ", string(key))
 			fmt.Println("\tValue: ", string(value))
 		}
 	}
-
-	return nil
 }
 
 func restoreEntry(kind, key string, value []byte, repo *cronsun.Repository) error {

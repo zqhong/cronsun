@@ -23,10 +23,19 @@ import (
 type sqlCoordinator struct {
 	backend      *sqlBackend
 	pollInterval time.Duration
+
+	ownerMu        sync.Mutex
+	presenceOwners map[string]*sqlLease
+	procOwners     map[procKey]*sqlLease
 }
 
 func newSQLCoordinator(b *sqlBackend) *sqlCoordinator {
-	return &sqlCoordinator{backend: b, pollInterval: 100 * time.Millisecond}
+	return &sqlCoordinator{
+		backend:        b,
+		pollInterval:   100 * time.Millisecond,
+		presenceOwners: make(map[string]*sqlLease),
+		procOwners:     make(map[procKey]*sqlLease),
+	}
 }
 
 type sqlLease struct {
@@ -34,11 +43,73 @@ type sqlLease struct {
 	id    string
 	ttl   time.Duration
 
-	mu        sync.Mutex
-	expireAt  time.Time
-	revoked   bool
-	presences map[string]struct{}
-	procs     map[procKey]struct{}
+	mu       sync.Mutex
+	expireAt time.Time
+	revoked  bool
+}
+
+func (c *sqlCoordinator) attachPresence(nodeID string, l *sqlLease) {
+	c.ownerMu.Lock()
+	c.presenceOwners[nodeID] = l
+	c.ownerMu.Unlock()
+}
+
+func (c *sqlCoordinator) detachPresence(nodeID string) {
+	c.ownerMu.Lock()
+	delete(c.presenceOwners, nodeID)
+	c.ownerMu.Unlock()
+}
+
+func (c *sqlCoordinator) detachPresenceIf(nodeID string, l *sqlLease) {
+	c.ownerMu.Lock()
+	if c.presenceOwners[nodeID] == l {
+		delete(c.presenceOwners, nodeID)
+	}
+	c.ownerMu.Unlock()
+}
+
+func (c *sqlCoordinator) ownedPresenceKeys(l *sqlLease) []string {
+	c.ownerMu.Lock()
+	defer c.ownerMu.Unlock()
+	keys := make([]string, 0, len(c.presenceOwners))
+	for nodeID, owner := range c.presenceOwners {
+		if owner == l {
+			keys = append(keys, nodeID)
+		}
+	}
+	return keys
+}
+
+func (c *sqlCoordinator) attachProc(k procKey, l *sqlLease) {
+	c.ownerMu.Lock()
+	c.procOwners[k] = l
+	c.ownerMu.Unlock()
+}
+
+func (c *sqlCoordinator) detachProc(k procKey) {
+	c.ownerMu.Lock()
+	delete(c.procOwners, k)
+	c.ownerMu.Unlock()
+}
+
+func (c *sqlCoordinator) detachProcIf(k procKey, l *sqlLease) {
+	c.ownerMu.Lock()
+	if c.procOwners[k] == l {
+		delete(c.procOwners, k)
+	}
+	c.ownerMu.Unlock()
+}
+
+func (c *sqlCoordinator) ownedProcKeys(l *sqlLease) []procKey {
+	c.ownerMu.Lock()
+	defer c.ownerMu.Unlock()
+	keys := make([]procKey, 0, len(c.procOwners))
+	for k, owner := range c.procOwners {
+		if owner == l {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 type procKey struct {
@@ -76,43 +147,55 @@ func (l *sqlLease) KeepAlive(ctx context.Context) error {
 		return err
 	}
 	newExpire := now.Add(l.ttl)
-	l.expireAt = newExpire
 
 	client := l.coord.backend.client
-	for nodeID := range l.presences {
-		if _, err := client.NodePresence.Update().
+	for _, nodeID := range l.coord.ownedPresenceKeys(l) {
+		n, err := client.NodePresence.Update().
 			Where(nodepresence.NodeIDEQ(nodeID)).
 			SetExpireAt(newExpire).
-			Save(ctx); err != nil {
+			Save(ctx)
+		if err != nil {
 			return err
 		}
+		if n == 0 {
+			// 节点在线记录已被清理，租约视为失效，交由上层重新注册。
+			l.coord.detachPresenceIf(nodeID, l)
+			return errors.New("lease has expired or been lost")
+		}
 	}
-	for k := range l.procs {
-		if _, err := client.Proc.Update().
+	for _, k := range l.coord.ownedProcKeys(l) {
+		n, err := client.Proc.Update().
 			Where(k.entPredicates()...).
 			SetExpireAt(newExpire).
-			Save(ctx); err != nil {
+			Save(ctx)
+		if err != nil {
 			return err
 		}
+		if n == 0 {
+			// 进程记录可能已被正常删除或过期清理，不再跟踪即可。
+			l.coord.detachProcIf(k, l)
+		}
 	}
+	l.expireAt = newExpire
 	return nil
 }
 
 func (l *sqlLease) Revoke(ctx context.Context) error {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.revoked {
+		l.mu.Unlock()
 		return nil
 	}
 	l.revoked = true
+	l.mu.Unlock()
 
 	var errs []error
-	for nodeID := range l.presences {
+	for _, nodeID := range l.coord.ownedPresenceKeys(l) {
 		if err := l.coord.deleteNodePresence(ctx, nodeID); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	for k := range l.procs {
+	for _, k := range l.coord.ownedProcKeys(l) {
 		if err := l.coord.deleteProcByKey(ctx, k); err != nil {
 			errs = append(errs, err)
 		}
@@ -125,12 +208,10 @@ func (c *sqlCoordinator) GrantLease(ctx context.Context, ttl time.Duration) (Lea
 		return nil, errors.New("lease ttl must be positive")
 	}
 	return &sqlLease{
-		coord:     c,
-		id:        newRecordID(),
-		ttl:       ttl,
-		expireAt:  time.Now().Add(ttl),
-		presences: make(map[string]struct{}),
-		procs:     make(map[procKey]struct{}),
+		coord:    c,
+		id:       newRecordID(),
+		ttl:      ttl,
+		expireAt: time.Now().Add(ttl),
 	}, nil
 }
 
@@ -185,24 +266,58 @@ func (c *sqlCoordinator) Acquire(ctx context.Context, key string, ttl time.Durat
 	if ttl <= 0 {
 		return nil, false, errors.New("lock ttl must be positive")
 	}
-	fullKey := conf.Config.Lock + key
+	fullKey := conf.Get().Lock + key
 	now := time.Now()
 	expireAt := now.Add(ttl)
 	owner := newRecordID()
 
-	deleteExpired := rebind(c.backend.dialect,
-		"DELETE FROM job_locks WHERE lock_key = ? AND expire_at <= ?")
-	insertLock := rebind(c.backend.dialect,
-		"INSERT INTO job_locks (lock_key, owner, expire_at) VALUES (?, ?, ?)")
+	var query string
+	var args []any
+	switch c.backend.dialect {
+	case dialectMySQL:
+		query = "INSERT INTO `job_locks` (`lock_key`, `owner`, `expire_at`) VALUES (?, ?, ?) " +
+			"ON DUPLICATE KEY UPDATE `owner` = IF(`expire_at` <= ?, VALUES(`owner`), `owner`), " +
+			"`expire_at` = IF(`expire_at` <= ?, VALUES(`expire_at`), `expire_at`)"
+		args = []any{fullKey, owner, expireAt, now, now}
+	case dialectPostgres:
+		query = `INSERT INTO "job_locks" ("lock_key", "owner", "expire_at") VALUES ($1, $2, $3) ` +
+			`ON CONFLICT ("lock_key") DO UPDATE SET "owner" = excluded."owner", "expire_at" = excluded."expire_at" ` +
+			`WHERE "job_locks"."expire_at" <= $4`
+		args = []any{fullKey, owner, expireAt, now}
+	default:
+		query = `INSERT INTO "job_locks" ("lock_key", "owner", "expire_at") VALUES (?, ?, ?) ` +
+			`ON CONFLICT ("lock_key") DO UPDATE SET "owner" = excluded."owner", "expire_at" = excluded."expire_at" ` +
+			`WHERE "job_locks"."expire_at" <= ?`
+		args = []any{fullKey, owner, expireAt, now}
+	}
 
-	if _, err := c.backend.db.ExecContext(ctx, deleteExpired, fullKey, now); err != nil {
+	res, err := c.backend.db.ExecContext(ctx, query, args...)
+	if err != nil {
 		return nil, false, err
 	}
-	if _, err := c.backend.db.ExecContext(ctx, insertLock, fullKey, owner, expireAt); err != nil {
-		if isUniqueViolation(err) {
+	if c.backend.dialect == dialectMySQL {
+		// MySQL 在开启 clientFoundRows 时 affected rows 语义不可靠，直接回查 owner。
+		var currentOwner string
+		if err := c.backend.db.QueryRowContext(ctx,
+			"SELECT owner FROM job_locks WHERE lock_key = ?", fullKey).Scan(&currentOwner); err != nil {
+			return nil, false, err
+		}
+		if currentOwner != owner {
 			return nil, false, nil
 		}
+		return &sqlLock{
+			coord: c,
+			key:   fullKey,
+			owner: owner,
+			ttl:   ttl,
+		}, true, nil
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
 		return nil, false, err
+	}
+	if n == 0 {
+		return nil, false, nil
 	}
 	return &sqlLock{
 		coord: c,
@@ -230,47 +345,50 @@ func (c *sqlCoordinator) PutNodePresence(ctx context.Context, nodeID, pid string
 		expireAt = &t
 	}
 
-	tx, err := c.backend.client.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	existing, err := tx.NodePresence.Query().Where(nodepresence.NodeIDEQ(nodeID)).Only(ctx)
-	typ := EventCreate
-	switch {
-	case ent.IsNotFound(err):
-		create := tx.NodePresence.Create().
-			SetNodeID(nodeID).
-			SetPid(pid).
-			SetNillableExpireAt(expireAt)
-		_, err = create.Save(ctx)
-	case err != nil:
-		return err
-	default:
-		typ = EventModify
-		update := tx.NodePresence.UpdateOneID(existing.ID).SetPid(pid)
-		if expireAt != nil {
-			update.SetExpireAt(*expireAt)
-		} else {
-			update.ClearExpireAt()
+	err := retryUniqueWrite(func() error {
+		tx, err := c.backend.client.Tx(ctx)
+		if err != nil {
+			return err
 		}
-		_, err = update.Save(ctx)
-	}
+		defer func() { _ = tx.Rollback() }()
+
+		existing, err := tx.NodePresence.Query().Where(nodepresence.NodeIDEQ(nodeID)).Only(ctx)
+		typ := EventCreate
+		switch {
+		case ent.IsNotFound(err):
+			create := tx.NodePresence.Create().
+				SetNodeID(nodeID).
+				SetPid(pid).
+				SetNillableExpireAt(expireAt)
+			_, err = create.Save(ctx)
+		case err != nil:
+			return err
+		default:
+			typ = EventModify
+			update := tx.NodePresence.UpdateOneID(existing.ID).SetPid(pid)
+			if expireAt != nil {
+				update.SetExpireAt(*expireAt)
+			} else {
+				update.ClearExpireAt()
+			}
+			_, err = update.Save(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		if err := c.backend.appendChange(ctx, tx, sqlTopicNode, nodeID, typ, pid); err != nil {
+			return err
+		}
+		if _, err := tx.NodeAlert.Delete().Where(nodealert.NodeIDEQ(nodeID)).Exec(ctx); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 	if err != nil {
-		return err
-	}
-	if err := appendChange(ctx, tx.Client(), sqlTopicNode, nodeID, typ, pid); err != nil {
-		return err
-	}
-	if _, err := tx.NodeAlert.Delete().Where(nodealert.NodeIDEQ(nodeID)).Exec(ctx); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if sl != nil {
-		sl.presences[nodeID] = struct{}{}
+		c.attachPresence(nodeID, sl)
 	}
 	return nil
 }
@@ -306,11 +424,15 @@ func (c *sqlCoordinator) deleteNodePresence(ctx context.Context, nodeID string) 
 		return err
 	}
 	if n > 0 {
-		if err := appendChange(ctx, tx.Client(), sqlTopicNode, nodeID, EventDelete, nil); err != nil {
+		if err := c.backend.appendChange(ctx, tx, sqlTopicNode, nodeID, EventDelete, nil); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	c.detachPresence(nodeID)
+	return nil
 }
 
 func (c *sqlCoordinator) expireNodePresence(ctx context.Context, nodeID string, now time.Time) error {
@@ -327,12 +449,17 @@ func (c *sqlCoordinator) expireNodePresence(ctx context.Context, nodeID string, 
 		return err
 	}
 	if n == 0 {
+		c.detachPresence(nodeID)
 		return nil
 	}
-	if err := appendChange(ctx, tx.Client(), sqlTopicNode, nodeID, EventDelete, nil); err != nil {
+	if err := c.backend.appendChange(ctx, tx, sqlTopicNode, nodeID, EventDelete, nil); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	c.detachPresence(nodeID)
+	return nil
 }
 
 func (c *sqlCoordinator) ListConnectedNodes(ctx context.Context) ([]string, error) {
@@ -418,49 +545,52 @@ func (c *sqlCoordinator) PutProc(ctx context.Context, p *Process, lease Lease) e
 	}
 
 	k := procKey{nodeID: p.NodeID, group: p.Group, jobID: p.JobID, procID: p.ID}
-	tx, err := c.backend.client.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	existing, err := tx.Proc.Query().Where(k.entPredicates()...).Only(ctx)
-	typ := EventCreate
-	var saved *ent.Proc
-	switch {
-	case ent.IsNotFound(err):
-		create := tx.Proc.Create().
-			SetNodeID(p.NodeID).
-			SetJobGroup(p.Group).
-			SetJobID(p.JobID).
-			SetProcID(p.ID).
-			SetStartTime(p.Time).
-			SetKilled(p.Killed).
-			SetNillableExpireAt(expireAt)
-		saved, err = create.Save(ctx)
-	case err != nil:
-		return err
-	default:
-		typ = EventModify
-		update := tx.Proc.UpdateOneID(existing.ID).
-			SetStartTime(p.Time).
-			SetKilled(p.Killed)
-		if expireAt != nil {
-			update.SetExpireAt(*expireAt)
+	err := retryUniqueWrite(func() error {
+		tx, err := c.backend.client.Tx(ctx)
+		if err != nil {
+			return err
 		}
-		saved, err = update.Save(ctx)
-	}
+		defer func() { _ = tx.Rollback() }()
+
+		existing, err := tx.Proc.Query().Where(k.entPredicates()...).Only(ctx)
+		typ := EventCreate
+		var saved *ent.Proc
+		switch {
+		case ent.IsNotFound(err):
+			create := tx.Proc.Create().
+				SetNodeID(p.NodeID).
+				SetJobGroup(p.Group).
+				SetJobID(p.JobID).
+				SetProcID(p.ID).
+				SetStartTime(p.Time).
+				SetKilled(p.Killed).
+				SetNillableExpireAt(expireAt)
+			saved, err = create.Save(ctx)
+		case err != nil:
+			return err
+		default:
+			typ = EventModify
+			update := tx.Proc.UpdateOneID(existing.ID).
+				SetStartTime(p.Time).
+				SetKilled(p.Killed)
+			if expireAt != nil {
+				update.SetExpireAt(*expireAt)
+			}
+			saved, err = update.Save(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		if err := c.backend.appendChange(ctx, tx, sqlTopicProcs, k.entityKey(), typ, procFromEnt(saved)); err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 	if err != nil {
-		return err
-	}
-	if err := appendChange(ctx, tx.Client(), sqlTopicProcs, k.entityKey(), typ, procFromEnt(saved)); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if sl != nil {
-		sl.procs[k] = struct{}{}
+		c.attachProc(k, sl)
 	}
 	return nil
 }
@@ -487,17 +617,25 @@ func (c *sqlCoordinator) deleteProcByKey(ctx context.Context, k procKey) error {
 	existing, err := tx.Proc.Query().Where(k.entPredicates()...).Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
-			return tx.Commit()
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			c.detachProc(k)
+			return nil
 		}
 		return err
 	}
 	if _, err := tx.Proc.Delete().Where(proc.IDEQ(existing.ID)).Exec(ctx); err != nil {
 		return err
 	}
-	if err := appendChange(ctx, tx.Client(), sqlTopicProcs, k.entityKey(), EventDelete, procFromEnt(existing)); err != nil {
+	if err := c.backend.appendChange(ctx, tx, sqlTopicProcs, k.entityKey(), EventDelete, procFromEnt(existing)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	c.detachProc(k)
+	return nil
 }
 
 func (c *sqlCoordinator) expireProc(ctx context.Context, e *ent.Proc, now time.Time) error {
@@ -513,14 +651,19 @@ func (c *sqlCoordinator) expireProc(ctx context.Context, e *ent.Proc, now time.T
 	if err != nil {
 		return err
 	}
+	k := procKey{nodeID: e.NodeID, group: e.JobGroup, jobID: e.JobID, procID: e.ProcID}
 	if n == 0 {
+		c.detachProc(k)
 		return nil
 	}
-	k := procKey{nodeID: e.NodeID, group: e.JobGroup, jobID: e.JobID, procID: e.ProcID}
-	if err := appendChange(ctx, tx.Client(), sqlTopicProcs, k.entityKey(), EventDelete, procFromEnt(e)); err != nil {
+	if err := c.backend.appendChange(ctx, tx, sqlTopicProcs, k.entityKey(), EventDelete, procFromEnt(e)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	c.detachProc(k)
+	return nil
 }
 
 func (c *sqlCoordinator) CountRunning(ctx context.Context, nodeID, group, jobID string) (int64, error) {
@@ -536,20 +679,32 @@ func (c *sqlCoordinator) CountRunning(ctx context.Context, nodeID, group, jobID 
 	return int64(n), err
 }
 
+func (c *sqlCoordinator) appendChange(ctx context.Context, topic, key string, typ EventType, payload any) error {
+	tx, err := c.backend.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := c.backend.appendChange(ctx, tx, topic, key, typ, payload); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (c *sqlCoordinator) PutOnce(ctx context.Context, group, jobID, nodeID string) error {
 	evt := OnceEvent{Group: group, JobID: jobID, NodeID: nodeID}
-	return appendChange(ctx, c.backend.client, sqlTopicOnce, group+"/"+jobID, EventCreate, evt)
+	return c.appendChange(ctx, sqlTopicOnce, group+"/"+jobID, EventCreate, evt)
 }
 
 func (c *sqlCoordinator) PutCsctl(ctx context.Context, cmd *CsctlCmd) error {
 	if cmd == nil || NodeCmdMax <= cmd.Cmd || cmd.Cmd <= NodeCmdUnknown {
 		return ErrInvalidNodeCmd
 	}
-	return appendChange(ctx, c.backend.client, sqlTopicCsctl, NodeCmds[cmd.Cmd], EventCreate, cmd)
+	return c.appendChange(ctx, sqlTopicCsctl, NodeCmds[cmd.Cmd], EventCreate, cmd)
 }
 
 func (c *sqlCoordinator) Notify(ctx context.Context, nodeID string, msg *Message) error {
-	return appendChange(ctx, c.backend.client, sqlTopicNotices, nodeID, EventCreate, msg)
+	return c.appendChange(ctx, sqlTopicNotices, nodeID, EventCreate, msg)
 }
 
 func (c *sqlCoordinator) currentRevision(ctx context.Context) (int, error) {
@@ -771,8 +926,8 @@ func (c *sqlCoordinator) expireAll(ctx context.Context) {
 		log.Warnf("expire sessions err: %s", err.Error())
 	}
 
-	query := rebind(c.backend.dialect, "DELETE FROM job_locks WHERE expire_at <= ?")
-	if _, err := c.backend.db.ExecContext(ctx, query, now); err != nil && ctx.Err() == nil {
+	query := rebind(c.backend.dialect, "DELETE FROM job_locks WHERE expire_at <= ? AND lock_key NOT IN (?, ?)")
+	if _, err := c.backend.db.ExecContext(ctx, query, now, sqlSerializeChanges, sqlSerializeJobLatestLog); err != nil && ctx.Err() == nil {
 		log.Warnf("expire job locks err: %s", err.Error())
 	}
 }

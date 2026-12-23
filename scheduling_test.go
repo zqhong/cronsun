@@ -215,8 +215,8 @@ type zeroSchedule struct{}
 func (zeroSchedule) Next(time.Time) time.Time { return time.Time{} }
 
 func TestCmdLockTTL(t *testing.T) {
-	oldLockTTL := conf.Config.LockTTL
-	t.Cleanup(func() { conf.Config.LockTTL = oldLockTTL })
+	oldLockTTL := conf.Get().LockTTL
+	t.Cleanup(func() { conf.Get().LockTTL = oldLockTTL })
 
 	tests := []struct {
 		name    string
@@ -444,7 +444,7 @@ func TestCmdLockTTL(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			conf.Config.LockTTL = tt.lockTTL
+			conf.Get().LockTTL = tt.lockTTL
 			cmd := &Cmd{
 				Job: &Job{ID: "job1", Kind: tt.kind, AvgTime: tt.avgTime},
 				JobRule: &JobRule{
@@ -469,7 +469,7 @@ func TestCmdLockTTL(t *testing.T) {
 	})
 
 	t.Run("newLock copies kind and ttl", func(t *testing.T) {
-		conf.Config.LockTTL = 300
+		conf.Get().LockTTL = 300
 		cmd := &Cmd{
 			Job: &Job{ID: "job1", Kind: KindInterval},
 			JobRule: &JobRule{
@@ -753,11 +753,11 @@ func TestJobRuleIncluded(t *testing.T) {
 }
 
 func TestJobValid(t *testing.T) {
-	oldSecurity := conf.Config.Security
-	t.Cleanup(func() { conf.Config.Security = oldSecurity })
+	oldSecurity := conf.Get().Security
+	t.Cleanup(func() { conf.Get().Security = oldSecurity })
 
 	t.Run("security disabled accepts valid rule and splits command", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: false}
+		conf.Get().Security = &conf.Security{Open: false}
 		job := &Job{
 			Command: "echo hello",
 			User:    "anyone",
@@ -770,7 +770,7 @@ func TestJobValid(t *testing.T) {
 	})
 
 	t.Run("invalid rule timer", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: false}
+		conf.Get().Security = &conf.Security{Open: false}
 		job := &Job{
 			Command: "echo hello",
 			Rules:   []*JobRule{{ID: "r1", Timer: "invalid"}},
@@ -782,7 +782,7 @@ func TestJobValid(t *testing.T) {
 	})
 
 	t.Run("security users whitelist", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: true, Users: []string{"root"}}
+		conf.Get().Security = &conf.Security{Open: true, Users: []string{"root"}}
 
 		job := &Job{
 			Command: "/bin/echo hello",
@@ -796,7 +796,7 @@ func TestJobValid(t *testing.T) {
 	})
 
 	t.Run("security ext whitelist", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: true, Ext: []string{".sh"}}
+		conf.Get().Security = &conf.Security{Open: true, Ext: []string{".sh"}}
 
 		job := &Job{
 			Command: "/bin/echo hello",
@@ -813,7 +813,7 @@ func TestJobValid(t *testing.T) {
 	})
 
 	t.Run("security open with empty lists allows any user and command", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: true}
+		conf.Get().Security = &conf.Security{Open: true}
 
 		job := &Job{
 			Command: "/bin/echo hello",
@@ -824,7 +824,7 @@ func TestJobValid(t *testing.T) {
 	})
 
 	t.Run("security open with empty users allows any user but checks ext", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: true, Ext: []string{".sh"}}
+		conf.Get().Security = &conf.Security{Open: true, Ext: []string{".sh"}}
 
 		job := &Job{
 			Command: "/bin/echo hello",
@@ -842,7 +842,7 @@ func TestJobValid(t *testing.T) {
 	})
 
 	t.Run("security open with empty ext allows any command but checks users", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: true, Users: []string{"root"}}
+		conf.Get().Security = &conf.Security{Open: true, Users: []string{"root"}}
 
 		job := &Job{
 			Command: "/bin/echo hello",
@@ -860,7 +860,7 @@ func TestJobValid(t *testing.T) {
 	})
 
 	t.Run("reuses pre-split command instead of splitting again", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: true, Ext: []string{".sh"}}
+		conf.Get().Security = &conf.Security{Open: true, Ext: []string{".sh"}}
 
 		job := &Job{
 			Command: "/bin/echo ignored",
@@ -872,7 +872,7 @@ func TestJobValid(t *testing.T) {
 	})
 
 	t.Run("later invalid rule returns error", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: false}
+		conf.Get().Security = &conf.Security{Open: false}
 
 		first := &JobRule{ID: "r1", Timer: "* * * * * *"}
 		second := &JobRule{ID: "r2", Timer: "invalid"}
@@ -899,9 +899,9 @@ func ensureIDGenerator(t *testing.T) {
 }
 
 func TestJobCheck(t *testing.T) {
-	oldSecurity := conf.Config.Security
-	conf.Config.Security = &conf.Security{Open: false}
-	t.Cleanup(func() { conf.Config.Security = oldSecurity })
+	oldSecurity := conf.Get().Security
+	conf.Get().Security = &conf.Security{Open: false}
+	t.Cleanup(func() { conf.Get().Security = oldSecurity })
 
 	validRule := func() []*JobRule {
 		return []*JobRule{{ID: "r1", Timer: "* * * * * *"}}
@@ -1004,7 +1004,7 @@ func TestJobCheck(t *testing.T) {
 	})
 
 	t.Run("whitespace job id is trimmed and allowed for new job", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: false}
+		conf.Get().Security = &conf.Security{Open: false}
 		job := &Job{ID: "   ", Name: "name", Command: "echo hi", Rules: validRule()}
 
 		require.NoError(t, job.Check())
@@ -1012,13 +1012,13 @@ func TestJobCheck(t *testing.T) {
 	})
 
 	t.Run("job group with backslash is illegal", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: false}
+		conf.Get().Security = &conf.Security{Open: false}
 		job := &Job{ID: "job1", Name: "name", Group: `bad\group`, Command: "echo hi", Rules: validRule()}
 		assert.ErrorIs(t, job.Check(), ErrIllegalJobGroupName)
 	})
 
 	t.Run("empty rules slice is allowed", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: false}
+		conf.Get().Security = &conf.Security{Open: false}
 		job := &Job{ID: "job1", Name: "name", Command: "echo hi", Rules: []*JobRule{}}
 
 		require.NoError(t, job.Check())
@@ -1026,7 +1026,7 @@ func TestJobCheck(t *testing.T) {
 	})
 
 	t.Run("nil rules is allowed", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: false}
+		conf.Get().Security = &conf.Security{Open: false}
 		job := &Job{ID: "job1", Name: "name", Command: "echo hi"}
 
 		require.NoError(t, job.Check())
@@ -1034,7 +1034,7 @@ func TestJobCheck(t *testing.T) {
 	})
 
 	t.Run("security open errors propagate", func(t *testing.T) {
-		conf.Config.Security = &conf.Security{Open: true, Users: []string{"root"}, Ext: []string{".sh"}}
+		conf.Get().Security = &conf.Security{Open: true, Users: []string{"root"}, Ext: []string{".sh"}}
 
 		job := &Job{ID: "job1", Name: "name", Command: "/bin/echo hi", User: "other", Rules: validRule()}
 		assert.ErrorIs(t, job.Check(), ErrSecurityInvalidUser)
@@ -1071,9 +1071,9 @@ func TestJobAlone(t *testing.T) {
 }
 
 func TestGetJobFromKv(t *testing.T) {
-	oldSecurity := conf.Config.Security
-	t.Cleanup(func() { conf.Config.Security = oldSecurity })
-	conf.Config.Security = &conf.Security{Open: false}
+	oldSecurity := conf.Get().Security
+	t.Cleanup(func() { conf.Get().Security = oldSecurity })
+	conf.Get().Security = &conf.Security{Open: false}
 
 	t.Run("valid alone job", func(t *testing.T) {
 		value := []byte(`{
@@ -1348,12 +1348,12 @@ func TestJobCreateCmdAttr(t *testing.T) {
 }
 
 func TestKeys(t *testing.T) {
-	oldCmd, oldGroup := conf.Config.Cmd, conf.Config.Group
+	oldCmd, oldGroup := conf.Get().Cmd, conf.Get().Group
 	t.Cleanup(func() {
-		conf.Config.Cmd, conf.Config.Group = oldCmd, oldGroup
+		conf.Get().Cmd, conf.Get().Group = oldCmd, oldGroup
 	})
-	conf.Config.Cmd = "/cronsun/cmd/"
-	conf.Config.Group = "/cronsun/group/"
+	conf.Get().Cmd = "/cronsun/cmd/"
+	conf.Get().Group = "/cronsun/group/"
 
 	job := &Job{ID: "job1", Group: "g1"}
 	assert.Equal(t, "/cronsun/cmd/g1/job1", job.Key())

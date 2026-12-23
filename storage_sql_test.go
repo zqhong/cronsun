@@ -757,3 +757,94 @@ func TestSQLConcurrentLock(t *testing.T) {
 	}
 	assert.GreaterOrEqual(t, winners, 1)
 }
+
+func TestSQLLeaseKeepAliveDetectsLostPresence(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	coord, ok := s.Coordinator().(*sqlCoordinator)
+	require.True(t, ok)
+	lease, err := coord.GrantLease(ctx, time.Minute)
+	require.NoError(t, err)
+	require.NoError(t, coord.PutNodePresence(ctx, "n1", "123", lease))
+
+	sl, ok := lease.(*sqlLease)
+	require.True(t, ok)
+	sl.mu.Lock()
+	before := sl.expireAt
+	sl.mu.Unlock()
+
+	_, err = s.DB().ExecContext(ctx, "DELETE FROM node_presences WHERE node_id = ?", "n1")
+	require.NoError(t, err)
+
+	err = lease.KeepAlive(ctx)
+	require.Error(t, err)
+
+	sl.mu.Lock()
+	assert.Equal(t, before, sl.expireAt)
+	sl.mu.Unlock()
+	managedLease, ok := lease.(*sqlLease)
+	require.True(t, ok)
+	assert.Empty(t, coord.ownedPresenceKeys(managedLease))
+}
+
+func TestSQLLeaseDetachesDeletedAndMissingProcs(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	coord, ok := s.Coordinator().(*sqlCoordinator)
+	require.True(t, ok)
+	lease, err := coord.GrantLease(ctx, time.Minute)
+	require.NoError(t, err)
+	managedLease, ok := lease.(*sqlLease)
+	require.True(t, ok)
+
+	p1 := &Process{ID: "101", JobID: "j1", Group: "g1", NodeID: "n1", Time: time.Now()}
+	require.NoError(t, coord.PutProc(ctx, p1, lease))
+	require.Len(t, coord.ownedProcKeys(managedLease), 1)
+
+	require.NoError(t, coord.DeleteProc(ctx, p1))
+	assert.Empty(t, coord.ownedProcKeys(managedLease))
+	require.NoError(t, lease.KeepAlive(ctx))
+
+	// proc 被其他路径删除后，KeepAlive 应忽略而不是让整份 lease 失效
+	p2 := &Process{ID: "102", JobID: "j1", Group: "g1", NodeID: "n1", Time: time.Now()}
+	require.NoError(t, coord.PutProc(ctx, p2, lease))
+	_, err = s.DB().ExecContext(ctx, "DELETE FROM procs WHERE proc_id = ?", "102")
+	require.NoError(t, err)
+	require.NoError(t, lease.KeepAlive(ctx))
+	assert.Empty(t, coord.ownedProcKeys(managedLease))
+}
+
+func TestIsSQLiteMemoryDSN(t *testing.T) {
+	for _, dsn := range []string{
+		":memory:",
+		"file::memory:?cache=shared",
+		"file::memory:",
+		"file:memdb?mode=memory&cache=shared",
+	} {
+		assert.True(t, isSQLiteMemoryDSN(dsn), dsn)
+	}
+	for _, dsn := range []string{"cronsun.db", "file:/tmp/cronsun.db"} {
+		assert.False(t, isSQLiteMemoryDSN(dsn), dsn)
+	}
+}
+
+func TestSQLCleanupOldChanges(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+
+	_, err := s.backend.client.Change.Create().
+		SetTopic(sqlTopicJobs).
+		SetCreatedAt(time.Now().Add(-2 * time.Hour)).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = s.backend.client.Change.Create().
+		SetTopic(sqlTopicJobs).
+		SetCreatedAt(time.Now()).
+		Save(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, s.CleanupChanges(ctx, time.Now().Add(-time.Hour)))
+	count, err := s.backend.client.Change.Query().Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+}

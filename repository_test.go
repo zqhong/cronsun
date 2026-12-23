@@ -38,9 +38,9 @@ func TestJobAndGroupVersionJSON(t *testing.T) {
 }
 
 func TestParseValuesCarryVersion(t *testing.T) {
-	oldSecurity := conf.Config.Security
-	conf.Config.Security = &conf.Security{Open: false}
-	t.Cleanup(func() { conf.Config.Security = oldSecurity })
+	oldSecurity := conf.Get().Security
+	conf.Get().Security = &conf.Security{Open: false}
+	t.Cleanup(func() { conf.Get().Security = oldSecurity })
 
 	job, err := parseJobValue(
 		[]byte("/cronsun/cmd/g1/j1"),
@@ -174,9 +174,9 @@ func (s *stubStatStore) IncrJobStat(ctx context.Context, date string, success bo
 }
 
 func TestCreateJobLogUsesStores(t *testing.T) {
-	oldWeb := conf.Config.Web
-	conf.Config.Web = nil
-	t.Cleanup(func() { conf.Config.Web = oldWeb })
+	oldWeb := conf.Get().Web
+	conf.Get().Web = nil
+	t.Cleanup(func() { conf.Get().Web = oldWeb })
 
 	logs := &stubJobLogStore{}
 	stats := &stubStatStore{}

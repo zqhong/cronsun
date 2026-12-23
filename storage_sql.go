@@ -22,9 +22,21 @@ import (
 
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/ent"
+	"github.com/shunfei/cronsun/ent/change"
+	"github.com/shunfei/cronsun/ent/joblock"
+	"github.com/shunfei/cronsun/log"
 )
 
 const (
+	dialectSQLite3  = "sqlite3"
+	dialectMySQL    = "mysql"
+	dialectPostgres = "postgres"
+
+	// 内部串行化锁：MySQL/PostgreSQL 的自增 ID 在事务提交前分配，
+	// 所有写 changes 的事务必须先更新对应行以串行化提交顺序，避免 watcher 跳过未提交事件。
+	sqlSerializeChanges      = "__cronsun_internal_changes"
+	sqlSerializeJobLatestLog = "__cronsun_internal_job_latest_log"
+
 	sqlTopicJobs    = "jobs"
 	sqlTopicGroups  = "groups"
 	sqlTopicOnce    = "once"
@@ -68,7 +80,7 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 	}
 
 	maxOpen := cfg.MaxOpenConns
-	if driver == "sqlite3" && isSQLiteMemoryDSN(dsn) {
+	if driver == dialectSQLite3 && isSQLiteMemoryDSN(dsn) {
 		maxOpen = 1
 	}
 	db.SetMaxOpenConns(maxOpen)
@@ -99,6 +111,11 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		coord:   coord,
 		stopCh:  make(chan struct{}),
 	}
+	if err := s.ensureSerializationLocks(ctx); err != nil {
+		_ = client.Close()
+		_ = db.Close()
+		return nil, err
+	}
 	s.repo = &Repository{
 		Jobs:     &sqlJobStore{backend: backend},
 		Groups:   &sqlGroupStore{backend: backend},
@@ -113,7 +130,7 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 }
 
 func normalizeSQLiteDSN(driver, dsn string) string {
-	if driver != "sqlite3" {
+	if driver != dialectSQLite3 {
 		return dsn
 	}
 	// 支持 sqlite3 的常见连接参数，避免并发写入直接返回 SQLITE_BUSY。
@@ -142,10 +159,16 @@ func isSQLiteMemoryDSN(dsn string) bool {
 	if dsn == ":memory:" || strings.HasPrefix(dsn, ":memory:?") {
 		return true
 	}
+	if strings.HasPrefix(dsn, "file::memory:") {
+		return true
+	}
 	if strings.HasPrefix(dsn, "file:") {
 		u, err := url.Parse(dsn)
 		if err != nil {
 			return false
+		}
+		if u.Opaque == ":memory:" {
+			return true
 		}
 		return u.Query().Get("mode") == "memory"
 	}
@@ -209,16 +232,29 @@ func (s *SQLStorage) Close() error {
 	return err
 }
 
+// CleanupChanges 删除早于 before 的变更事件记录，避免 changes 表无限增长。
+func (s *SQLStorage) CleanupChanges(ctx context.Context, before time.Time) error {
+	_, err := s.client.Change.Delete().Where(change.CreatedAtLT(before)).Exec(ctx)
+	return err
+}
+
 func (s *SQLStorage) startSweeper() {
 	s.wg.Go(func() {
 		ticker := time.NewTicker(200 * time.Millisecond)
 		defer ticker.Stop()
+		cleanupTicker := time.NewTicker(10 * time.Minute)
+		defer cleanupTicker.Stop()
 		for {
 			select {
 			case <-s.stopCh:
 				return
 			case <-ticker.C:
 				s.coord.expireAll(context.Background())
+			case <-cleanupTicker.C:
+				const changeRetention = 24 * time.Hour
+				if err := s.CleanupChanges(context.Background(), time.Now().Add(-changeRetention)); err != nil {
+					log.Warnf("cleanup changes err: %s", err.Error())
+				}
 			}
 		}
 	})
@@ -232,7 +268,7 @@ func newRecordID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func appendChange(ctx context.Context, client *ent.Client, topic, key string, typ EventType, payload any) error {
+func marshalChangePayload(payload any) (string, error) {
 	var p string
 	switch v := payload.(type) {
 	case nil:
@@ -243,11 +279,63 @@ func appendChange(ctx context.Context, client *ent.Client, topic, key string, ty
 	default:
 		b, err := json.Marshal(v)
 		if err != nil {
-			return err
+			return "", err
 		}
 		p = string(b)
 	}
-	_, err := client.Change.Create().
+	return p, nil
+}
+
+func (s *SQLStorage) ensureSerializationLocks(ctx context.Context) error {
+	for _, key := range []string{sqlSerializeChanges, sqlSerializeJobLatestLog} {
+		_, err := s.client.JobLock.Query().Where(joblock.LockKeyEQ(key)).Only(ctx)
+		if err == nil {
+			continue
+		}
+		if !ent.IsNotFound(err) {
+			return err
+		}
+		_, err = s.client.JobLock.Create().
+			SetLockKey(key).
+			SetOwner("cronsun-internal").
+			SetExpireAt(time.Now()).
+			Save(ctx)
+		if err != nil && !isUniqueViolation(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// serializeWrites 在同一事务内更新内部锁行，串行化关键写事务的提交顺序。
+// SQLite 只有单个写者，写锁本身保证提交顺序与自增 ID 顺序一致。
+func (b *sqlBackend) serializeWrites(ctx context.Context, tx *ent.Tx, key string) error {
+	if b.dialect == dialectSQLite3 {
+		return nil
+	}
+	n, err := tx.JobLock.Update().
+		Where(joblock.LockKeyEQ(key)).
+		SetOwner("serialize-" + newRecordID()).
+		SetExpireAt(time.Now()).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("internal serialization lock %q is missing", key)
+	}
+	return nil
+}
+
+func (b *sqlBackend) appendChange(ctx context.Context, tx *ent.Tx, topic, key string, typ EventType, payload any) error {
+	if err := b.serializeWrites(ctx, tx, sqlSerializeChanges); err != nil {
+		return err
+	}
+	p, err := marshalChangePayload(payload)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Change.Create().
 		SetTopic(topic).
 		SetEntityKey(key).
 		SetEventType(int(typ)).
@@ -256,8 +344,20 @@ func appendChange(ctx context.Context, client *ent.Client, topic, key string, ty
 	return err
 }
 
+// retryUniqueWrite 在并发创建引发唯一约束冲突时重试，重试通常会走到更新分支。
+func retryUniqueWrite(fn func() error) error {
+	var err error
+	for range 3 {
+		err = fn()
+		if !isUniqueViolation(err) {
+			return err
+		}
+	}
+	return err
+}
+
 func rebind(dialect, query string) string {
-	if dialect != "postgres" {
+	if dialect != dialectPostgres {
 		return query
 	}
 	var b strings.Builder

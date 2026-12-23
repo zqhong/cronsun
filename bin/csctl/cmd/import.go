@@ -83,16 +83,41 @@ var ImportCmd = &cobra.Command{
 	},
 }
 
+// splitCronLine 将 crontab 行拆成前 5 个时间字段与其余命令原文。
+// 命令部分保留原始空白，避免破坏引号内空格等语义。
+func splitCronLine(line string) (fields []string, cmd string) {
+	rest := strings.TrimSpace(line)
+	fields = make([]string, 0, 5)
+	for len(fields) < 5 {
+		rest = strings.TrimLeft(rest, " \t")
+		if rest == "" {
+			break
+		}
+		idx := strings.IndexAny(rest, " \t")
+		if idx < 0 {
+			fields = append(fields, rest)
+			rest = ""
+			break
+		}
+		fields = append(fields, rest[:idx])
+		rest = rest[idx:]
+	}
+	return fields, strings.TrimSpace(rest)
+}
+
 func checkCrons(crons []string) (invalid []string) {
 	for _, item := range crons {
 		item = strings.TrimSpace(item)
-		if item != "" && !strings.HasPrefix(item, "#") {
-			expr := strings.Fields(item)
-			expr = expr[:5]
-			_, err := cron2.ParseStandard(strings.Join(expr, " "))
-			if err != nil {
-				invalid = append(invalid, item)
-			}
+		if item == "" || strings.HasPrefix(item, "#") {
+			continue
+		}
+		expr, _ := splitCronLine(item)
+		if len(expr) < 5 {
+			invalid = append(invalid, item)
+			continue
+		}
+		if _, err := cron2.ParseStandard(strings.Join(expr, " ")); err != nil {
+			invalid = append(invalid, item)
 		}
 	}
 	return
@@ -118,12 +143,15 @@ func loadCrons() (crons []cron, err error) {
 
 	for _, item := range result {
 		item = strings.TrimSpace(item)
-		if item != "" && !strings.HasPrefix(item, "#") {
-			spec := strings.Split(item, " ")
-			timer := strings.Join(spec[:5], " ")
-			cmd := strings.Join(spec[5:], " ")
-			crons = append(crons, cron{timer, cmd})
+		if item == "" || strings.HasPrefix(item, "#") {
+			continue
 		}
+		fields, cmd := splitCronLine(item)
+		if len(fields) < 5 {
+			continue
+		}
+		timer := strings.Join(fields[:5], " ")
+		crons = append(crons, cron{timer, cmd})
 	}
 	return
 }

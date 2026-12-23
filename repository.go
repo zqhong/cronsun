@@ -30,6 +30,9 @@ type JobStore interface {
 	// version 为 0 时退化为无条件写入，保持与历史 PutWithModRev 语义一致。
 	Update(ctx context.Context, job *Job, version int64) error
 	Delete(ctx context.Context, group, id string) error
+	// Move 在单个事务内把任务从 oldGroup 迁移到 job.Group，避免中途失败丢失原任务。
+	// version 大于 0 时校验乐观锁，不匹配返回 ErrValueMayChanged。
+	Move(ctx context.Context, job *Job, oldGroup string, version int64) error
 	Count(ctx context.Context) (int64, error)
 	// ListGroups 返回所有出现过任务的 job group 名称，升序去重。
 	ListGroups(ctx context.Context) ([]string, error)

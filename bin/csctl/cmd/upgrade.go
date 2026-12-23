@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -22,24 +23,63 @@ var UpgradeCmd = &cobra.Command{
 	Run: func(cmd *cobra.Command, args []string) {
 		ea := NewExitAction()
 
-		prever = strings.TrimLeft(strings.TrimSpace(prever), "v")
-		if len(prever) < 5 {
+		prever = strings.TrimPrefix(strings.TrimSpace(prever), "v")
+		if _, ok := parseVersion(prever); !ok {
 			ea.Exitf("invalid version number")
 		}
 
 		nodesByID := getIPMapper(ea, prever)
-		if prever < "0.3.0" {
+		if versionLess(prever, "0.3.0") {
 			fmt.Println("upgrading data to version 0.3.0")
-			if upgradeTo030(ea, nodesByID) {
-				return
-			}
+			upgradeTo030(ea, nodesByID)
 		}
 
-		if prever < "0.3.1" {
+		if versionLess(prever, "0.3.1") {
 			fmt.Println("upgrading data to version 0.3.1")
 			upgradeTo031(nodesByID)
 		}
 	},
+}
+
+func parseVersion(v string) ([]int, bool) {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
+	if v == "" {
+		return nil, false
+	}
+	parts := strings.Split(v, ".")
+	nums := make([]int, len(parts))
+	for i, part := range parts {
+		if part == "" {
+			return nil, false
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			return nil, false
+		}
+		nums[i] = n
+	}
+	return nums, true
+}
+
+func versionLess(a, b string) bool {
+	va, okA := parseVersion(a)
+	vb, okB := parseVersion(b)
+	if !okA || !okB {
+		return a < b
+	}
+	for i := range max(len(va), len(vb)) {
+		var x, y int
+		if i < len(va) {
+			x = va[i]
+		}
+		if i < len(vb) {
+			y = vb[i]
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
 }
 
 func getIPMapper(ea *ExitAction, prever string) map[string]*cronsun.Node {
@@ -55,7 +95,7 @@ func getIPMapper(ea *ExitAction, prever string) map[string]*cronsun.Node {
 			continue
 		}
 
-		if prever < "0.3.0" {
+		if versionLess(prever, "0.3.0") {
 			n.RmOldInfo()
 		}
 		ipMapper[n.IP] = n
@@ -73,7 +113,7 @@ func defaultUpgradeRepo(ea *ExitAction) *cronsun.Repository {
 }
 
 // upgradeTo030 can be run many times
-func upgradeTo030(ea *ExitAction, nodesByID map[string]*cronsun.Node) bool {
+func upgradeTo030(ea *ExitAction, nodesByID map[string]*cronsun.Node) {
 	repo := defaultUpgradeRepo(ea)
 	ctx := context.Background()
 
@@ -132,7 +172,6 @@ func upgradeTo030(ea *ExitAction, nodesByID map[string]*cronsun.Node) bool {
 			fmt.Println("failed to upgrade job logs: ", err.Error())
 		}
 	}
-	return true
 }
 
 // upgradeTo031 can be run many times

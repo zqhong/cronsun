@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/shunfei/cronsun/conf"
 )
 
 var (
 	initialized bool
+	initMu      sync.Mutex
 
 	_Uid int
 
@@ -17,6 +19,8 @@ var (
 )
 
 func Init(baseConfFile string, watchConfiFile bool) (err error) {
+	initMu.Lock()
+	defer initMu.Unlock()
 	if initialized {
 		return
 	}
@@ -32,9 +36,11 @@ func Init(baseConfFile string, watchConfiFile bool) (err error) {
 	}
 
 	// init SQL storage
-	if sqlStorage, err = OpenSQL(conf.Config.SQL); err != nil {
+	if sqlStorage, err = OpenSQL(conf.Get().SQL); err != nil {
+		// 允许修正配置后重试 Init，需要清除配置初始化标记以便重新加载。
+		conf.Reset()
 		return fmt.Errorf("connect to SQL %s failed: %w",
-			conf.Config.SQL.Driver, err)
+			conf.Get().SQL.Driver, err)
 	}
 
 	// 组装仓储与协调器实现，业务层仅依赖接口。
@@ -49,11 +55,15 @@ func Init(baseConfFile string, watchConfiFile bool) (err error) {
 
 // GetSQLStorage 返回当前 SQL 存储实例。
 func GetSQLStorage() *SQLStorage {
+	initMu.Lock()
+	defer initMu.Unlock()
 	return sqlStorage
 }
 
 // CloseSQL 关闭当前 SQL 存储实例并清理默认仓储/协调器引用。
 func CloseSQL() error {
+	initMu.Lock()
+	defer initMu.Unlock()
 	if sqlStorage == nil {
 		return nil
 	}

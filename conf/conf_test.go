@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -78,4 +79,69 @@ func TestConfParseRejectsSQLiteInClusterMode(t *testing.T) {
 	err := c.parse(file)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "sqlite3")
+}
+
+func TestSQLConfigMySQLSpecialChars(t *testing.T) {
+	c := &SQLConfig{
+		Driver:   "mysql",
+		Host:     "db",
+		Port:     3306,
+		User:     "user",
+		Password: "p@:/?#%",
+		Database: "cronsun",
+	}
+	driver, dsn, err := c.Normalize()
+	require.NoError(t, err)
+	assert.Equal(t, "mysql", driver)
+
+	parsed, err := mysql.ParseDSN(dsn)
+	require.NoError(t, err)
+	assert.Equal(t, "user", parsed.User)
+	assert.Equal(t, "p@:/?#%", parsed.Passwd)
+	assert.Equal(t, "db:3306", parsed.Addr)
+	assert.Equal(t, "cronsun", parsed.DBName)
+	assert.True(t, parsed.ParseTime)
+}
+
+func TestExitIsIdempotent(t *testing.T) {
+	require.NotPanics(t, func() {
+		Exit(nil)
+		Exit(nil)
+	})
+}
+
+func TestConfReloadPublishesNewSnapshot(t *testing.T) {
+	old := Get()
+	t.Cleanup(func() {
+		config.Store(old)
+		Reset()
+	})
+
+	cur := new(Conf)
+	cur.Node = "/old/node/"
+	cur.SQL = &SQLConfig{Driver: "sqlite3", DSN: "a.db"}
+	cur.Sql = cur.SQL
+	cur.TTL = 10
+	config.Store(cur)
+
+	dir := t.TempDir()
+	file := filepath.Join(dir, "base.json")
+	data := `{
+		"Node": "/new/node/",
+		"Ttl": 20,
+		"Sql": {"Driver": "sqlite3", "DSN": "b.db"},
+		"Mail": {"Enable": false}
+	}`
+	require.NoError(t, os.WriteFile(file, []byte(data), 0o600))
+
+	reloader := new(Conf)
+	reloader.reload(file)
+
+	reloaded := Get()
+	assert.NotSame(t, cur, reloaded)
+	assert.Equal(t, int64(20), reloaded.TTL)
+	// 路径前缀保持旧值，需要重启生效
+	assert.Equal(t, "/old/node/", reloaded.Node)
+	// 旧快照不被修改
+	assert.Equal(t, int64(10), cur.TTL)
 }

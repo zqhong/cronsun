@@ -13,102 +13,187 @@ import (
 	"github.com/shunfei/cronsun/log"
 )
 
-var lID *leaseID
+var (
+	lIDMu sync.RWMutex
+	lID   *leaseID
+)
+
+func currentLeaseID() *leaseID {
+	lIDMu.RLock()
+	l := lID
+	lIDMu.RUnlock()
+	return l
+}
+
+func setLeaseID(l *leaseID) {
+	lIDMu.Lock()
+	lID = l
+	lIDMu.Unlock()
+}
 
 // 维持 lease 服务
 func StartProc() error {
-	lID = &leaseID{
-		ttl:  conf.Config.ProcTTL,
+	l := &leaseID{
+		ttl:  conf.Get().ProcTTL,
 		lk:   new(sync.RWMutex),
 		done: make(chan struct{}),
+		gen:  1,
 	}
+	if old := currentLeaseID(); old != nil {
+		old.stop()
+	}
+	setLeaseID(l)
 
-	if lID.ttl == 0 {
+	if l.ttl == 0 {
 		return nil
 	}
 
-	err := lID.set()
-	go lID.keepAlive()
+	err := l.set(l.gen)
+	go l.keepAlive(l.done, l.ttl, l.gen)
 	return err
 }
 
 func Reload(i any) {
-	if lID == nil || lID.ttl == conf.Config.ProcTTL {
+	l := currentLeaseID()
+	if l == nil {
 		return
 	}
 
-	close(lID.done)
-	lID.done, lID.ttl = make(chan struct{}), conf.Config.ProcTTL
-	if conf.Config.ProcTTL == 0 {
+	l.lk.Lock()
+	newTTL := conf.Get().ProcTTL
+	if l.ttl == newTTL {
+		l.lk.Unlock()
+		return
+	}
+	if l.done != nil {
+		close(l.done)
+		l.done = nil
+	}
+	l.gen++
+	gen := l.gen
+	l.ttl = newTTL
+	l.lease = nil
+	var done chan struct{}
+	if newTTL > 0 {
+		done = make(chan struct{})
+		l.done = done
+	}
+	l.lk.Unlock()
+
+	if newTTL == 0 {
 		return
 	}
 
-	if err := lID.set(); err != nil {
+	if err := l.set(gen); err != nil {
 		log.Warnf("proc lease id set err: %s", err.Error())
 	}
-	go lID.keepAlive()
+	go l.keepAlive(done, newTTL, gen)
 }
 
 func Exit(i any) {
-	if lID != nil && lID.done != nil {
-		close(lID.done)
+	if l := currentLeaseID(); l != nil {
+		l.stop()
 	}
 }
 
 type leaseID struct {
 	ttl   int64
+	gen   uint64
 	lease Lease
 	lk    *sync.RWMutex
 
 	done chan struct{}
 }
 
-func (l *leaseID) get() Lease {
-	if l.ttl == 0 {
-		return nil
-	}
-
-	l.lk.RLock()
-	lease := l.lease
-	l.lk.RUnlock()
-	return lease
-}
-
-func (l *leaseID) setLease(lease Lease) {
+func (l *leaseID) stop() {
 	l.lk.Lock()
-	l.lease = lease
+	if l.done != nil {
+		close(l.done)
+		l.done = nil
+	}
+	l.gen++
+	l.lease = nil
 	l.lk.Unlock()
 }
 
-func (l *leaseID) set() error {
-	l.setLease(nil)
+func (l *leaseID) get() Lease {
+	l.lk.RLock()
+	defer l.lk.RUnlock()
+	if l.ttl == 0 {
+		return nil
+	}
+	return l.lease
+}
+
+func (l *leaseID) getFor(gen uint64) Lease {
+	l.lk.RLock()
+	defer l.lk.RUnlock()
+	if l.ttl == 0 || l.gen != gen {
+		return nil
+	}
+	return l.lease
+}
+
+func (l *leaseID) current(gen uint64) bool {
+	l.lk.RLock()
+	defer l.lk.RUnlock()
+	return l.ttl > 0 && l.gen == gen
+}
+
+func (l *leaseID) set(gen uint64) error {
+	l.lk.Lock()
+	if l.gen != gen {
+		l.lk.Unlock()
+		return nil
+	}
+	ttl := l.ttl
+	l.lease = nil
+	l.lk.Unlock()
+
+	if ttl == 0 {
+		return nil
+	}
 
 	coord := DefaultCoordinator()
 	if coord == nil {
 		return ErrNotInitialized
 	}
 
-	lease, err := coord.GrantLease(context.Background(), time.Duration(l.ttl+2)*time.Second)
-	if err == nil {
-		l.setLease(lease)
+	lease, err := coord.GrantLease(context.Background(), time.Duration(ttl+2)*time.Second)
+	if err != nil {
+		return err
 	}
-	return err
+
+	l.lk.Lock()
+	if l.gen == gen && l.ttl > 0 {
+		l.lease = lease
+		l.lk.Unlock()
+		return nil
+	}
+	l.lk.Unlock()
+	_ = lease.Revoke(context.Background())
+	return nil
 }
 
-func (l *leaseID) keepAlive() {
-	duration := time.Duration(l.ttl) * time.Second
+func (l *leaseID) keepAlive(done <-chan struct{}, ttl int64, gen uint64) {
+	duration := time.Duration(ttl) * time.Second
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
 	for {
 		select {
-		case <-l.done:
+		case <-done:
 			return
 		case <-timer.C:
-			if l.ttl == 0 {
+			if ttl == 0 {
 				return
 			}
+			select {
+			case <-done:
+				return
+			default:
+			}
 
-			lease := l.get()
+			lease := l.getFor(gen)
 			if lease != nil {
 				if err := lease.KeepAlive(context.Background()); err == nil {
 					timer.Reset(duration)
@@ -118,8 +203,11 @@ func (l *leaseID) keepAlive() {
 				}
 			}
 
-			if err := l.set(); err != nil {
-				log.Warnf("proc lease id set err: %s, try to reset after %d seconds...", err.Error(), l.ttl)
+			if !l.current(gen) {
+				return
+			}
+			if err := l.set(gen); err != nil {
+				log.Warnf("proc lease id set err: %s, try to reset after %d seconds...", err.Error(), ttl)
 			} else {
 				log.Infof("proc set lease success")
 			}
@@ -170,7 +258,7 @@ func GetProcFromKey(key string) (proc *Process, err error) {
 }
 
 func (p *Process) Key() string {
-	return conf.Config.Proc + p.NodeID + "/" + p.Group + "/" + p.JobID + "/" + p.ID
+	return conf.Get().Proc + p.NodeID + "/" + p.Group + "/" + p.JobID + "/" + p.ID
 }
 
 func (p *Process) Val() (string, error) {
@@ -209,8 +297,8 @@ func (p *Process) put() (err error) {
 	}
 
 	var lease Lease
-	if lID != nil {
-		lease = lID.get()
+	if l := currentLeaseID(); l != nil {
+		lease = l.get()
 	}
 	return coord.PutProc(context.Background(), p, lease)
 }
@@ -236,7 +324,7 @@ func (p *Process) Start() {
 		return
 	}
 
-	if conf.Config.ProcReq == 0 {
+	if conf.Get().ProcReq == 0 {
 		if err := p.put(); err != nil {
 			log.Warnf("proc put[%s] err: %s", p.Key(), err.Error())
 		}
@@ -247,7 +335,7 @@ func (p *Process) Start() {
 	p.wg.Go(func() {
 		select {
 		case <-p.done:
-		case <-time.After(time.Duration(conf.Config.ProcReq) * time.Second):
+		case <-time.After(time.Duration(conf.Get().ProcReq) * time.Second):
 			if err := p.put(); err != nil {
 				log.Warnf("proc put[%s] err: %s", p.Key(), err.Error())
 			}

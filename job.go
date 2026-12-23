@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -84,6 +85,44 @@ type Job struct {
 	cmd []string
 	// 控制同时执行任务数
 	Count *int64 `json:"-"`
+
+	// origin 指向快照所属的运行时任务，用于把执行过程中的平均耗时写回。
+	origin *Job
+}
+
+// jobRuntimeMu 保护运行时任务的配置字段与平均耗时：
+// 观察线程更新任务配置时整段替换，执行线程在开始时取一致性快照。
+var jobRuntimeMu sync.RWMutex
+
+// LockJobRuntime / UnlockJobRuntime 供 node 层在整体替换 Cmd 字段时持有运行时锁。
+func LockJobRuntime() {
+	jobRuntimeMu.Lock()
+}
+
+func UnlockJobRuntime() {
+	jobRuntimeMu.Unlock()
+}
+
+// ReplaceConfig 用新配置替换任务字段，保留并发计数指针与执行期平均耗时更新。
+func (j *Job) ReplaceConfig(src *Job) {
+	if j == nil || src == nil {
+		return
+	}
+	jobRuntimeMu.Lock()
+	count := j.Count
+	*j = *src
+	j.Count = count
+	j.origin = nil
+	jobRuntimeMu.Unlock()
+}
+
+// snapshot 生成用于本次执行的一致性副本；Avg 的更新会写回原任务。
+func (j *Job) snapshot() *Job {
+	jobRuntimeMu.RLock()
+	cp := *j
+	jobRuntimeMu.RUnlock()
+	cp.origin = j
+	return &cp
 }
 
 // JobRule 定时器规则
@@ -152,7 +191,27 @@ func (c *Cmd) GetID() string {
 	return c.Job.ID + c.JobRule.ID
 }
 
+func (c *Cmd) snapshot() *Cmd {
+	jobRuntimeMu.RLock()
+	cmdCopy := *c
+	var jobCopy Job
+	if cmdCopy.Job != nil {
+		jobCopy = *cmdCopy.Job
+		jobCopy.origin = cmdCopy.Job
+	}
+	jobRuntimeMu.RUnlock()
+	snap := &Cmd{JobRule: cmdCopy.JobRule}
+	if cmdCopy.Job != nil {
+		snap.Job = &jobCopy
+	}
+	return snap
+}
+
 func (c *Cmd) Run() {
+	c.snapshot().run()
+}
+
+func (c *Cmd) run() {
 	// 同时执行任务数限制
 	if c.limit() {
 		return
@@ -220,8 +279,8 @@ func (c *Cmd) lockTTL() int64 {
 
 	if c.Kind == KindInterval {
 		ttl -= 2
-		if ttl > conf.Config.LockTTL {
-			ttl = conf.Config.LockTTL
+		if ttl > conf.Get().LockTTL {
+			ttl = conf.Get().LockTTL
 		}
 		if ttl < 1 {
 			ttl = 1
@@ -229,8 +288,9 @@ func (c *Cmd) lockTTL() int64 {
 		return ttl
 	}
 
-	cost := c.AvgTime / 1000
-	if c.AvgTime%1000 > 0 {
+	avgTime := c.AvgTime
+	cost := avgTime / 1000
+	if avgTime%1000 > 0 {
 		cost++
 	}
 	// 如果执行间隔时间不大于执行时间，把过期时间设置为执行时间的下限-1
@@ -239,8 +299,8 @@ func (c *Cmd) lockTTL() int64 {
 		ttl -= cost
 	}
 
-	if ttl > conf.Config.LockTTL {
-		ttl = conf.Config.LockTTL
+	if ttl > conf.Get().LockTTL {
+		ttl = conf.Get().LockTTL
 	}
 
 	// 支持的最小时间间隔 2s
@@ -486,6 +546,17 @@ func (j *Job) Run() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(j.Timeout)*time.Second)
 		defer cancel()
 		cmd = exec.CommandContext(ctx, j.cmd[0], j.cmd[1:]...) //nolint:gosec // 执行定时任务命令是该服务的核心功能
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return nil
+			}
+			// 任务以独立进程组启动，超时需杀死整个进程组避免遗留子进程。
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+				return err
+			}
+			return nil
+		}
+		cmd.WaitDelay = 2 * time.Second
 	} else {
 		cmd = exec.Command(j.cmd[0], j.cmd[1:]...) //nolint:gosec // 执行定时任务命令是该服务的核心功能
 	}
@@ -527,7 +598,7 @@ func (j *Job) RunWithRecovery() {
 			log.Warnf("panic running job: %v\n%s", r, buf)
 		}
 	}()
-	j.Run()
+	j.snapshot().Run()
 }
 
 // 从路径 key 中取 id
@@ -541,7 +612,7 @@ func GetIDFromKey(key string) string {
 }
 
 func JobKey(group, id string) string {
-	return conf.Config.Cmd + group + "/" + id
+	return conf.Get().Cmd + group + "/" + id
 }
 
 func (j *Job) Key() string {
@@ -606,7 +677,7 @@ func (j *Job) Fail(t time.Time, msg string) {
 }
 
 func (j *Job) Notify(t time.Time, msg string) {
-	if !conf.Config.Mail.Enable || !j.FailNotify {
+	if !conf.Get().Mail.Enable || !j.FailNotify {
 		return
 	}
 
@@ -638,12 +709,20 @@ func (j *Job) Notify(t time.Time, msg string) {
 
 func (j *Job) Avg(t, et time.Time) {
 	execTime := int64(et.Sub(t) / time.Millisecond)
-	if j.AvgTime == 0 {
-		j.AvgTime = execTime
-		return
+	jobRuntimeMu.Lock()
+	target := j
+	if j.origin != nil {
+		target = j.origin
 	}
-
-	j.AvgTime = (j.AvgTime + execTime) / 2
+	if target.AvgTime == 0 {
+		target.AvgTime = execTime
+	} else {
+		target.AvgTime = (target.AvgTime + execTime) / 2
+	}
+	if target != j {
+		j.AvgTime = target.AvgTime
+	}
+	jobRuntimeMu.Unlock()
 }
 
 func (j *Job) Cmds(nodeID string, gs map[string]*Group) (cmds map[string]*Cmd) {
@@ -704,7 +783,7 @@ func (j *Job) Valid() error {
 		return err
 	}
 
-	security := conf.Config.Security
+	security := conf.Get().Security
 	if security == nil || !security.Open {
 		return nil
 	}
@@ -721,18 +800,18 @@ func (j *Job) Valid() error {
 }
 
 func (j *Job) validUser() bool {
-	if len(conf.Config.Security.Users) == 0 {
+	if len(conf.Get().Security.Users) == 0 {
 		return true
 	}
 
-	return slices.Contains(conf.Config.Security.Users, j.User)
+	return slices.Contains(conf.Get().Security.Users, j.User)
 }
 
 func (j *Job) validCmd() bool {
-	if len(conf.Config.Security.Ext) == 0 {
+	if len(conf.Get().Security.Ext) == 0 {
 		return true
 	}
-	for _, ext := range conf.Config.Security.Ext {
+	for _, ext := range conf.Get().Security.Ext {
 		if strings.HasSuffix(j.cmd[0], ext) {
 			return true
 		}

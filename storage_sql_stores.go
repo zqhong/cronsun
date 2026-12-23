@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -65,64 +64,130 @@ func (s *sqlJobStore) Put(ctx context.Context, jb *Job) error {
 	if err != nil {
 		return err
 	}
+	return retryUniqueWrite(func() error {
+		tx, err := s.backend.client.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		existing, err := tx.Job.Query().Where(job.JobGroupEQ(jb.Group), job.JobIDEQ(jb.ID)).Only(ctx)
+		var saved *ent.Job
+		typ := EventCreate
+		switch {
+		case ent.IsNotFound(err):
+			saved, err = tx.Job.Create().
+				SetJobGroup(jb.Group).
+				SetJobID(jb.ID).
+				SetName(jb.Name).
+				SetCommand(jb.Command).
+				SetRunUser(jb.User).
+				SetRules(rules).
+				SetPause(jb.Pause).
+				SetTimeout(jb.Timeout).
+				SetParallels(jb.Parallels).
+				SetRetry(jb.Retry).
+				SetRetryInterval(jb.Interval).
+				SetKind(jb.Kind).
+				SetAvgTime(jb.AvgTime).
+				SetFailNotify(jb.FailNotify).
+				SetTo(to).
+				SetLogExpiration(jb.LogExpiration).
+				SetVersion(1).
+				Save(ctx)
+		case err != nil:
+			return err
+		default:
+			typ = EventModify
+			saved, err = tx.Job.UpdateOneID(existing.ID).
+				SetName(jb.Name).
+				SetCommand(jb.Command).
+				SetRunUser(jb.User).
+				SetRules(rules).
+				SetPause(jb.Pause).
+				SetTimeout(jb.Timeout).
+				SetParallels(jb.Parallels).
+				SetRetry(jb.Retry).
+				SetRetryInterval(jb.Interval).
+				SetKind(jb.Kind).
+				SetAvgTime(jb.AvgTime).
+				SetFailNotify(jb.FailNotify).
+				SetTo(to).
+				SetLogExpiration(jb.LogExpiration).
+				SetVersion(existing.Version + 1).
+				Save(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		cp := *jb
+		cp.Version = saved.Version
+		if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, typ, &cp); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		jb.Version = saved.Version
+		return nil
+	})
+}
+
+func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, version int64) error {
+	if oldGroup == jb.Group {
+		return s.Put(ctx, jb)
+	}
+	rules, to, err := jobRulesJSON(jb)
+	if err != nil {
+		return err
+	}
 	tx, err := s.backend.client.Tx(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	existing, err := tx.Job.Query().Where(job.JobGroupEQ(jb.Group), job.JobIDEQ(jb.ID)).Only(ctx)
-	var saved *ent.Job
-	typ := EventCreate
-	switch {
-	case ent.IsNotFound(err):
-		saved, err = tx.Job.Create().
-			SetJobGroup(jb.Group).
-			SetJobID(jb.ID).
-			SetName(jb.Name).
-			SetCommand(jb.Command).
-			SetRunUser(jb.User).
-			SetRules(rules).
-			SetPause(jb.Pause).
-			SetTimeout(jb.Timeout).
-			SetParallels(jb.Parallels).
-			SetRetry(jb.Retry).
-			SetRetryInterval(jb.Interval).
-			SetKind(jb.Kind).
-			SetAvgTime(jb.AvgTime).
-			SetFailNotify(jb.FailNotify).
-			SetTo(to).
-			SetLogExpiration(jb.LogExpiration).
-			SetVersion(1).
-			Save(ctx)
-	case err != nil:
+	existing, err := tx.Job.Query().Where(job.JobGroupEQ(oldGroup), job.JobIDEQ(jb.ID)).Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return ErrNotFound
+		}
 		return err
-	default:
-		typ = EventModify
-		saved, err = tx.Job.UpdateOneID(existing.ID).
-			SetName(jb.Name).
-			SetCommand(jb.Command).
-			SetRunUser(jb.User).
-			SetRules(rules).
-			SetPause(jb.Pause).
-			SetTimeout(jb.Timeout).
-			SetParallels(jb.Parallels).
-			SetRetry(jb.Retry).
-			SetRetryInterval(jb.Interval).
-			SetKind(jb.Kind).
-			SetAvgTime(jb.AvgTime).
-			SetFailNotify(jb.FailNotify).
-			SetTo(to).
-			SetLogExpiration(jb.LogExpiration).
-			SetVersion(existing.Version + 1).
-			Save(ctx)
 	}
+	if version > 0 && existing.Version != version {
+		return ErrValueMayChanged
+	}
+	if _, err := tx.Job.Delete().Where(job.IDEQ(existing.ID)).Exec(ctx); err != nil {
+		return err
+	}
+	if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, EventDelete, nil); err != nil {
+		return err
+	}
+	saved, err := tx.Job.Create().
+		SetJobGroup(jb.Group).
+		SetJobID(jb.ID).
+		SetName(jb.Name).
+		SetCommand(jb.Command).
+		SetRunUser(jb.User).
+		SetRules(rules).
+		SetPause(jb.Pause).
+		SetTimeout(jb.Timeout).
+		SetParallels(jb.Parallels).
+		SetRetry(jb.Retry).
+		SetRetryInterval(jb.Interval).
+		SetKind(jb.Kind).
+		SetAvgTime(jb.AvgTime).
+		SetFailNotify(jb.FailNotify).
+		SetTo(to).
+		SetLogExpiration(jb.LogExpiration).
+		SetVersion(1).
+		Save(ctx)
 	if err != nil {
 		return err
 	}
 	cp := *jb
 	cp.Version = saved.Version
-	if err := appendChange(ctx, tx.Client(), sqlTopicJobs, jb.ID, typ, &cp); err != nil {
+	if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, EventCreate, &cp); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -172,7 +237,7 @@ func (s *sqlJobStore) Update(ctx context.Context, jb *Job, version int64) error 
 	}
 	cp := *jb
 	cp.Version = version + 1
-	if err := appendChange(ctx, tx.Client(), sqlTopicJobs, jb.ID, EventModify, &cp); err != nil {
+	if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, EventModify, &cp); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -194,7 +259,7 @@ func (s *sqlJobStore) Delete(ctx context.Context, group, id string) error {
 		return err
 	}
 	if n > 0 {
-		if err := appendChange(ctx, tx.Client(), sqlTopicJobs, id, EventDelete, nil); err != nil {
+		if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, id, EventDelete, nil); err != nil {
 			return err
 		}
 	}
@@ -207,19 +272,22 @@ func (s *sqlJobStore) Count(ctx context.Context) (int64, error) {
 }
 
 func (s *sqlJobStore) ListGroups(ctx context.Context) ([]string, error) {
-	rows, err := s.backend.client.Job.Query().All(ctx)
+	rows, err := s.backend.db.QueryContext(ctx, "SELECT DISTINCT job_group FROM jobs ORDER BY job_group ASC")
 	if err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, 8)
+	defer func() { _ = rows.Close() }()
 	groups := make([]string, 0, 8)
-	for _, e := range rows {
-		if !seen[e.JobGroup] {
-			seen[e.JobGroup] = true
-			groups = append(groups, e.JobGroup)
+	for rows.Next() {
+		var group string
+		if err := rows.Scan(&group); err != nil {
+			return nil, err
 		}
+		groups = append(groups, group)
 	}
-	sort.Strings(groups)
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return groups, nil
 }
 
@@ -260,46 +328,48 @@ func (s *sqlGroupStore) Put(ctx context.Context, g *Group) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.backend.client.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return retryUniqueWrite(func() error {
+		tx, err := s.backend.client.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
 
-	existing, err := tx.NodeGroup.Query().Where(nodegroup.GroupIDEQ(g.ID)).Only(ctx)
-	var saved *ent.NodeGroup
-	typ := EventCreate
-	switch {
-	case ent.IsNotFound(err):
-		saved, err = tx.NodeGroup.Create().
-			SetGroupID(g.ID).
-			SetName(g.Name).
-			SetNodeIds(nodeIDs).
-			SetVersion(1).
-			Save(ctx)
-	case err != nil:
-		return err
-	default:
-		typ = EventModify
-		saved, err = tx.NodeGroup.UpdateOneID(existing.ID).
-			SetName(g.Name).
-			SetNodeIds(nodeIDs).
-			SetVersion(existing.Version + 1).
-			Save(ctx)
-	}
-	if err != nil {
-		return err
-	}
-	cp := *g
-	cp.Version = saved.Version
-	if err := appendChange(ctx, tx.Client(), sqlTopicGroups, g.ID, typ, &cp); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	g.Version = saved.Version
-	return nil
+		existing, err := tx.NodeGroup.Query().Where(nodegroup.GroupIDEQ(g.ID)).Only(ctx)
+		var saved *ent.NodeGroup
+		typ := EventCreate
+		switch {
+		case ent.IsNotFound(err):
+			saved, err = tx.NodeGroup.Create().
+				SetGroupID(g.ID).
+				SetName(g.Name).
+				SetNodeIds(nodeIDs).
+				SetVersion(1).
+				Save(ctx)
+		case err != nil:
+			return err
+		default:
+			typ = EventModify
+			saved, err = tx.NodeGroup.UpdateOneID(existing.ID).
+				SetName(g.Name).
+				SetNodeIds(nodeIDs).
+				SetVersion(existing.Version + 1).
+				Save(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		cp := *g
+		cp.Version = saved.Version
+		if err := s.backend.appendChange(ctx, tx, sqlTopicGroups, g.ID, typ, &cp); err != nil {
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		g.Version = saved.Version
+		return nil
+	})
 }
 
 func (s *sqlGroupStore) Update(ctx context.Context, g *Group, version int64) error {
@@ -330,7 +400,7 @@ func (s *sqlGroupStore) Update(ctx context.Context, g *Group, version int64) err
 	}
 	cp := *g
 	cp.Version = version + 1
-	if err := appendChange(ctx, tx.Client(), sqlTopicGroups, g.ID, EventModify, &cp); err != nil {
+	if err := s.backend.appendChange(ctx, tx, sqlTopicGroups, g.ID, EventModify, &cp); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -352,7 +422,7 @@ func (s *sqlGroupStore) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	if n > 0 {
-		if err := appendChange(ctx, tx.Client(), sqlTopicGroups, id, EventDelete, nil); err != nil {
+		if err := s.backend.appendChange(ctx, tx, sqlTopicGroups, id, EventDelete, nil); err != nil {
 			return err
 		}
 	}
@@ -393,50 +463,52 @@ func (s *sqlNodeStore) List(ctx context.Context) ([]*Node, error) {
 }
 
 func (s *sqlNodeStore) Upsert(ctx context.Context, n *Node) error {
-	tx, err := s.backend.client.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return retryUniqueWrite(func() error {
+		tx, err := s.backend.client.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
 
-	existing, err := tx.Node.Query().Where(node.NodeIDEQ(n.ID)).Only(ctx)
-	switch {
-	case ent.IsNotFound(err):
-		_, err = tx.Node.Create().
-			SetNodeID(n.ID).
-			SetPid(n.PID).
-			SetIP(n.IP).
-			SetHostname(n.Hostname).
-			SetNodeVersion(n.Version).
-			SetNillableUpTime(timePtrIfNotZero(n.UpTime)).
-			SetNillableDownTime(timePtrIfNotZero(n.DownTime)).
-			SetAlived(n.Alived).
-			Save(ctx)
-	case err != nil:
-		return err
-	default:
-		update := tx.Node.UpdateOneID(existing.ID).
-			SetPid(n.PID).
-			SetIP(n.IP).
-			SetHostname(n.Hostname).
-			SetNodeVersion(n.Version).
-			SetAlived(n.Alived)
-		if up := timePtrIfNotZero(n.UpTime); up != nil {
-			update.SetUpTime(*up)
-		} else {
-			update.ClearUpTime()
+		existing, err := tx.Node.Query().Where(node.NodeIDEQ(n.ID)).Only(ctx)
+		switch {
+		case ent.IsNotFound(err):
+			_, err = tx.Node.Create().
+				SetNodeID(n.ID).
+				SetPid(n.PID).
+				SetIP(n.IP).
+				SetHostname(n.Hostname).
+				SetNodeVersion(n.Version).
+				SetNillableUpTime(timePtrIfNotZero(n.UpTime)).
+				SetNillableDownTime(timePtrIfNotZero(n.DownTime)).
+				SetAlived(n.Alived).
+				Save(ctx)
+		case err != nil:
+			return err
+		default:
+			update := tx.Node.UpdateOneID(existing.ID).
+				SetPid(n.PID).
+				SetIP(n.IP).
+				SetHostname(n.Hostname).
+				SetNodeVersion(n.Version).
+				SetAlived(n.Alived)
+			if up := timePtrIfNotZero(n.UpTime); up != nil {
+				update.SetUpTime(*up)
+			} else {
+				update.ClearUpTime()
+			}
+			if down := timePtrIfNotZero(n.DownTime); down != nil {
+				update.SetDownTime(*down)
+			} else {
+				update.ClearDownTime()
+			}
+			_, err = update.Save(ctx)
 		}
-		if down := timePtrIfNotZero(n.DownTime); down != nil {
-			update.SetDownTime(*down)
-		} else {
-			update.ClearDownTime()
+		if err != nil {
+			return err
 		}
-		_, err = update.Save(ctx)
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+		return tx.Commit()
+	})
 }
 
 func (s *sqlNodeStore) Delete(ctx context.Context, id string) error {
@@ -542,6 +614,39 @@ func buildJobLatestLogPredicates(filter JobLogFilter) []predicate.JobLatestLog {
 	return preds
 }
 
+var jobLogListColumns = []string{
+	joblog.FieldID,
+	joblog.FieldLogID,
+	joblog.FieldJobID,
+	joblog.FieldJobGroup,
+	joblog.FieldRunUser,
+	joblog.FieldName,
+	joblog.FieldNodeID,
+	joblog.FieldHostname,
+	joblog.FieldIP,
+	joblog.FieldSuccess,
+	joblog.FieldBeginTime,
+	joblog.FieldEndTime,
+	joblog.FieldCleanup,
+}
+
+var jobLatestLogListColumns = []string{
+	joblatestlog.FieldID,
+	joblatestlog.FieldLogID,
+	joblatestlog.FieldRefLogID,
+	joblatestlog.FieldJobID,
+	joblatestlog.FieldJobGroup,
+	joblatestlog.FieldRunUser,
+	joblatestlog.FieldName,
+	joblatestlog.FieldNodeID,
+	joblatestlog.FieldHostname,
+	joblatestlog.FieldIP,
+	joblatestlog.FieldSuccess,
+	joblatestlog.FieldBeginTime,
+	joblatestlog.FieldEndTime,
+	joblatestlog.FieldCleanup,
+}
+
 func (s *sqlJobLogStore) Get(ctx context.Context, id string) (*JobLog, error) {
 	if id == "" {
 		return nil, ErrInvalidID
@@ -568,6 +673,7 @@ func (s *sqlJobLogStore) List(ctx context.Context, filter JobLogFilter, opts Log
 		orderOpt = entsql.OrderDesc()
 	}
 	rows, err := s.backend.client.JobLog.Query().
+		Select(jobLogListColumns...).
 		Where(preds...).
 		Order(joblog.ByBeginTime(orderOpt), joblog.ByID(orderOpt)).
 		Offset(skip).
@@ -595,6 +701,7 @@ func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter JobLogFilter, op
 		orderOpt = entsql.OrderDesc()
 	}
 	rows, err := s.backend.client.JobLatestLog.Query().
+		Select(jobLatestLogListColumns...).
 		Where(preds...).
 		Order(joblatestlog.ByBeginTime(orderOpt), joblatestlog.ByID(orderOpt)).
 		Offset(skip).
@@ -616,6 +723,7 @@ func (s *sqlJobLogStore) LatestByJobIDs(ctx context.Context, jobIDs []string) (m
 		return m, nil
 	}
 	rows, err := s.backend.client.JobLatestLog.Query().
+		Select(jobLatestLogListColumns...).
 		Where(joblatestlog.JobIDIn(jobIDs...)).
 		Order(joblatestlog.ByBeginTime(entsql.OrderAsc())).
 		All(ctx)
@@ -633,48 +741,19 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 	if l.ID == "" {
 		l.ID = newRecordID()
 	}
-	tx, err := s.backend.client.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return retryUniqueWrite(func() error {
+		tx, err := s.backend.client.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
 
-	create := tx.JobLog.Create().
-		SetLogID(l.ID).
-		SetJobID(l.JobID).
-		SetJobGroup(l.JobGroup).
-		SetRunUser(l.User).
-		SetName(l.Name).
-		SetNodeID(l.Node).
-		SetHostname(l.Hostname).
-		SetIP(l.IP).
-		SetCommand(l.Command).
-		SetOutput(l.Output).
-		SetSuccess(l.Success).
-		SetBeginTime(l.BeginTime).
-		SetEndTime(l.EndTime)
-	if !l.Cleanup.IsZero() {
-		create.SetCleanup(l.Cleanup)
-	}
-	if _, err := create.Save(ctx); err != nil {
-		return err
-	}
-
-	latest, err := tx.JobLatestLog.Query().
-		Where(
-			joblatestlog.NodeIDEQ(l.Node),
-			joblatestlog.HostnameEQ(l.Hostname),
-			joblatestlog.IPEQ(l.IP),
-			joblatestlog.JobIDEQ(l.JobID),
-			joblatestlog.JobGroupEQ(l.JobGroup),
-		).
-		Order(joblatestlog.ByID(entsql.OrderDesc())).
-		First(ctx)
-	switch {
-	case ent.IsNotFound(err):
-		c := tx.JobLatestLog.Create().
-			SetLogID(newRecordID()).
-			SetRefLogID(l.ID).
+		// 串行化“查最新日志 -> 写入/更新”步骤，避免并发产生重复最新日志。
+		if err := s.backend.serializeWrites(ctx, tx, sqlSerializeJobLatestLog); err != nil {
+			return err
+		}
+		create := tx.JobLog.Create().
+			SetLogID(l.ID).
 			SetJobID(l.JobID).
 			SetJobGroup(l.JobGroup).
 			SetRunUser(l.User).
@@ -688,33 +767,68 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 			SetBeginTime(l.BeginTime).
 			SetEndTime(l.EndTime)
 		if !l.Cleanup.IsZero() {
-			c.SetCleanup(l.Cleanup)
+			create.SetCleanup(l.Cleanup)
 		}
-		if _, err := c.Save(ctx); err != nil {
+		if _, err := create.Save(ctx); err != nil {
 			return err
 		}
-	case err != nil:
-		return err
-	default:
-		u := tx.JobLatestLog.UpdateOneID(latest.ID).
-			SetRefLogID(l.ID).
-			SetRunUser(l.User).
-			SetName(l.Name).
-			SetCommand(l.Command).
-			SetOutput(l.Output).
-			SetSuccess(l.Success).
-			SetBeginTime(l.BeginTime).
-			SetEndTime(l.EndTime)
-		if l.Cleanup.IsZero() {
-			u.ClearCleanup()
-		} else {
-			u.SetCleanup(l.Cleanup)
-		}
-		if _, err := u.Save(ctx); err != nil {
+
+		latest, err := tx.JobLatestLog.Query().
+			Where(
+				joblatestlog.NodeIDEQ(l.Node),
+				joblatestlog.HostnameEQ(l.Hostname),
+				joblatestlog.IPEQ(l.IP),
+				joblatestlog.JobIDEQ(l.JobID),
+				joblatestlog.JobGroupEQ(l.JobGroup),
+			).
+			Order(joblatestlog.ByID(entsql.OrderDesc())).
+			First(ctx)
+		switch {
+		case ent.IsNotFound(err):
+			c := tx.JobLatestLog.Create().
+				SetLogID(newRecordID()).
+				SetRefLogID(l.ID).
+				SetJobID(l.JobID).
+				SetJobGroup(l.JobGroup).
+				SetRunUser(l.User).
+				SetName(l.Name).
+				SetNodeID(l.Node).
+				SetHostname(l.Hostname).
+				SetIP(l.IP).
+				SetCommand(l.Command).
+				SetOutput(l.Output).
+				SetSuccess(l.Success).
+				SetBeginTime(l.BeginTime).
+				SetEndTime(l.EndTime)
+			if !l.Cleanup.IsZero() {
+				c.SetCleanup(l.Cleanup)
+			}
+			if _, err := c.Save(ctx); err != nil {
+				return err
+			}
+		case err != nil:
 			return err
+		default:
+			u := tx.JobLatestLog.UpdateOneID(latest.ID).
+				SetRefLogID(l.ID).
+				SetRunUser(l.User).
+				SetName(l.Name).
+				SetCommand(l.Command).
+				SetOutput(l.Output).
+				SetSuccess(l.Success).
+				SetBeginTime(l.BeginTime).
+				SetEndTime(l.EndTime)
+			if l.Cleanup.IsZero() {
+				u.ClearCleanup()
+			} else {
+				u.SetCleanup(l.Cleanup)
+			}
+			if _, err := u.Save(ctx); err != nil {
+				return err
+			}
 		}
-	}
-	return tx.Commit()
+		return tx.Commit()
+	})
 }
 
 func (s *sqlJobLogStore) Cleanup(ctx context.Context, now time.Time, expiration time.Duration) error {
@@ -892,32 +1006,34 @@ func (s *sqlSessionStore) Put(ctx context.Context, key string, data []byte, ttl 
 		ttl = time.Second
 	}
 	expireAt := time.Now().Add(ttl)
-	tx, err := s.backend.client.Tx(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
+	return retryUniqueWrite(func() error {
+		tx, err := s.backend.client.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
 
-	existing, err := tx.Session.Query().Where(session.SessionKeyEQ(key)).Only(ctx)
-	switch {
-	case ent.IsNotFound(err):
-		_, err = tx.Session.Create().
-			SetSessionKey(key).
-			SetData(data).
-			SetExpireAt(expireAt).
-			Save(ctx)
-	case err != nil:
-		return err
-	default:
-		_, err = tx.Session.UpdateOneID(existing.ID).
-			SetData(data).
-			SetExpireAt(expireAt).
-			Save(ctx)
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+		existing, err := tx.Session.Query().Where(session.SessionKeyEQ(key)).Only(ctx)
+		switch {
+		case ent.IsNotFound(err):
+			_, err = tx.Session.Create().
+				SetSessionKey(key).
+				SetData(data).
+				SetExpireAt(expireAt).
+				Save(ctx)
+		case err != nil:
+			return err
+		default:
+			_, err = tx.Session.UpdateOneID(existing.ID).
+				SetData(data).
+				SetExpireAt(expireAt).
+				Save(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		return tx.Commit()
+	})
 }
 
 func (s *sqlSessionStore) Delete(ctx context.Context, key string) error {
@@ -942,12 +1058,11 @@ func (s *sqlStatStore) JobStat(ctx context.Context) (*StatExecuted, error) {
 }
 
 func (s *sqlStatStore) JobDailyStats(ctx context.Context, begin, end time.Time) ([]*StatExecuted, error) {
-	const oneDay = time.Hour * 24
 	dateList := make([]string, 0, 8)
 	cur := begin
 	for {
 		dateList = append(dateList, cur.Format("2006-01-02"))
-		cur = cur.Add(oneDay)
+		cur = cur.AddDate(0, 0, 1)
 		if cur.After(end) {
 			break
 		}
@@ -987,10 +1102,10 @@ func (s *sqlStatStore) IncrJobStat(ctx context.Context, date string, success boo
 func (s *sqlStatStore) incrStat(ctx context.Context, name, date string, success, failed int64) error {
 	var query string
 	switch s.backend.dialect {
-	case "mysql":
+	case dialectMySQL:
 		query = "INSERT INTO `stats` (`name`, `date`, `total`, `successed`, `failed`) VALUES (?, ?, 1, ?, ?) " +
 			"ON DUPLICATE KEY UPDATE `total` = `total` + 1, `successed` = `successed` + VALUES(`successed`), `failed` = `failed` + VALUES(`failed`)"
-	case "postgres":
+	case dialectPostgres:
 		query = `INSERT INTO "stats" ("name", "date", "total", "successed", "failed") VALUES ($1, $2, 1, $3, $4) ` +
 			`ON CONFLICT ("name", "date") DO UPDATE SET "total" = "total" + 1, "successed" = "successed" + EXCLUDED."successed", "failed" = "failed" + EXCLUDED."failed"`
 	default:

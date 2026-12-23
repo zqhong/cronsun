@@ -120,6 +120,10 @@ func (admin *Administrator) AddAccount(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusConflict, fmt.Sprintf("Email [%s] has been used.", account.Email))
 		return
 	}
+	if !errors.Is(err, cronsun.ErrNotFound) {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		return
+	}
 
 	salt := genSalt()
 	err = cronsun.CreateAccount(&cronsun.Account{

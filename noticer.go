@@ -35,37 +35,46 @@ type Mail struct {
 	msgChan chan *Message
 }
 
-func NewMail(timeout time.Duration) (m *Mail, err error) {
-	var (
-		sc   gomail.SendCloser
-		done = make(chan struct{})
-		cf   = conf.Config.Mail
-	)
+type dialResult struct {
+	sc  gomail.SendCloser
+	err error
+}
+
+func NewMail(timeout time.Duration) (*Mail, error) {
+	cf := conf.Get().Mail
 
 	// qq 邮箱的 Auth 出错后， 501 命令超时 2min 才能退出
+	resultCh := make(chan dialResult, 1)
 	go func() {
-		sc, err = cf.Dial()
-		close(done)
+		sc, err := cf.Dial()
+		resultCh <- dialResult{sc: sc, err: err}
 	}()
 
+	var sc gomail.SendCloser
+	var err error
 	select {
-	case <-done:
+	case res := <-resultCh:
+		sc, err = res.sc, res.err
 	case <-time.After(timeout):
+		// 超时后继续回收迟到的连接，避免泄漏。
+		go func() {
+			if res := <-resultCh; res.sc != nil {
+				_ = res.sc.Close()
+			}
+		}()
 		err = errors.New("connect to smtp timeout")
 	}
-
 	if err != nil {
-		return
+		return nil, err
 	}
 
-	m = &Mail{
+	return &Mail{
 		cf:      cf,
 		open:    true,
 		sc:      sc,
 		timer:   time.NewTimer(time.Duration(cf.Keepalive) * time.Second),
 		msgChan: make(chan *Message, 8),
-	}
-	return
+	}, nil
 }
 
 func (m *Mail) Serve() {
@@ -109,6 +118,8 @@ func (m *Mail) Send(msg *Message) {
 
 type HTTPAPI struct{}
 
+var httpAPIClient = &http.Client{Timeout: 30 * time.Second}
+
 func (h *HTTPAPI) Serve() {}
 
 func (h *HTTPAPI) Send(msg *Message) {
@@ -118,13 +129,13 @@ func (h *HTTPAPI) Send(msg *Message) {
 		return
 	}
 
-	req, err := http.NewRequest(http.MethodPost, conf.Config.Mail.HTTPAPI, bytes.NewBuffer(body))
+	req, err := http.NewRequest(http.MethodPost, conf.Get().Mail.HTTPAPI, bytes.NewBuffer(body))
 	if err != nil {
 		return
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := httpAPIClient.Do(req)
 	if err != nil {
 		log.Warnf("http api send msg[%+v] err: %s", msg, err.Error())
 		return
@@ -163,8 +174,8 @@ func StartNoticer(n Noticer) {
 		if msg == nil {
 			continue
 		}
-		if len(conf.Config.Mail.To) > 0 {
-			msg.To = append(msg.To, conf.Config.Mail.To...)
+		if len(conf.Get().Mail.To) > 0 {
+			msg.To = append(msg.To, conf.Get().Mail.To...)
 		}
 		n.Send(msg)
 	}
@@ -203,7 +214,7 @@ func monitorNodes(n Noticer) {
 				Subject: fmt.Sprintf("[Cronsun Warning] Node[%s] break away cluster at %s",
 					node.Hostname, time.Now().Format(time.RFC3339)),
 				Body: fmt.Sprintf("Cronsun Node breaked away cluster, this might happened when node crash or network problems.\nUUID: %s\nHostname: %s\nIP: %s\n", id, node.Hostname, node.IP),
-				To:   conf.Config.Mail.To,
+				To:   conf.Get().Mail.To,
 			})
 		}
 	}

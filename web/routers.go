@@ -43,7 +43,7 @@ func initRouters() (s *http.Server, err error) {
 	h = NewAdminAuthHandler(adminHandler.AddAccount)
 	subrouter.Handle("/admin/account", h).Methods("PUT")
 	h = NewAdminAuthHandler(adminHandler.UpdateAccount)
-	subrouter.Handle("/admin/account", h).Methods("POSt")
+	subrouter.Handle("/admin/account", h).Methods("POST")
 
 	// get job list
 	h = NewAuthHandler(jobHandler.GetList, cronsun.Reporter)

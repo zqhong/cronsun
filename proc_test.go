@@ -1,7 +1,9 @@
 package cronsun
 
 import (
+	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,9 +20,9 @@ func TestProcessNilReceiver(t *testing.T) {
 }
 
 func TestProcessKeyAndVal(t *testing.T) {
-	oldProc := conf.Config.Proc
-	conf.Config.Proc = "/cronsun/proc/"
-	t.Cleanup(func() { conf.Config.Proc = oldProc })
+	oldProc := conf.Get().Proc
+	conf.Get().Proc = "/cronsun/proc/"
+	t.Cleanup(func() { conf.Get().Proc = oldProc })
 
 	p := &Process{
 		ID:     "1234",
@@ -70,8 +72,8 @@ func stopWithTimeout(t *testing.T, p *Process) {
 }
 
 func TestProcessStartStop(t *testing.T) {
-	oldProcReq := conf.Config.ProcReq
-	t.Cleanup(func() { conf.Config.ProcReq = oldProcReq })
+	oldProcReq := conf.Get().ProcReq
+	t.Cleanup(func() { conf.Get().ProcReq = oldProcReq })
 
 	t.Run("stop without start is no-op", func(t *testing.T) {
 		p := &Process{ID: "1"}
@@ -84,7 +86,7 @@ func TestProcessStartStop(t *testing.T) {
 	// ProcReq > 0 时 Start 只启动延迟 put，超时前 Stop 会取消计时，
 	// 且 hasPut 仍为 0，del 直接返回，整个流程不会访问 etcd。
 	t.Run("stop before ProcReq cancels pending put without etcd", func(t *testing.T) {
-		conf.Config.ProcReq = 60
+		conf.Get().ProcReq = 60
 		p := &Process{ID: "1", JobID: "job1", Group: "g1", NodeID: "node1"}
 		t.Cleanup(p.Stop)
 
@@ -107,7 +109,7 @@ func TestProcessStartStop(t *testing.T) {
 	})
 
 	t.Run("restart after stop", func(t *testing.T) {
-		conf.Config.ProcReq = 60
+		conf.Get().ProcReq = 60
 		p := &Process{ID: "1", JobID: "job1", Group: "g1", NodeID: "node1"}
 		t.Cleanup(p.Stop)
 
@@ -123,5 +125,85 @@ func TestProcessStartStop(t *testing.T) {
 		stopWithTimeout(t, p)
 		assert.Equal(t, int32(0), p.running.Load())
 		assert.Equal(t, int32(0), p.hasPut.Load())
+	})
+}
+
+type fakeProcLease struct {
+	mu        sync.Mutex
+	keepAlive int
+	revoked   bool
+}
+
+func (l *fakeProcLease) KeepAlive(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keepAlive++
+	return nil
+}
+
+func (l *fakeProcLease) Revoke(ctx context.Context) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.revoked = true
+	return nil
+}
+
+type fakeProcCoordinator struct {
+	Coordinator
+	mu     sync.Mutex
+	leases int
+}
+
+func (c *fakeProcCoordinator) GrantLease(ctx context.Context, ttl time.Duration) (Lease, error) {
+	c.mu.Lock()
+	c.leases++
+	c.mu.Unlock()
+	return &fakeProcLease{}, nil
+}
+
+func TestProcLeaseReloadAndExitConcurrent(t *testing.T) {
+	oldTTL := conf.Get().ProcTTL
+	oldCoord := DefaultCoordinator()
+	coord := &fakeProcCoordinator{}
+	SetCoordinator(coord)
+	conf.Get().ProcTTL = 3600
+	t.Cleanup(func() {
+		Exit(nil)
+		setLeaseID(nil)
+		conf.Get().ProcTTL = oldTTL
+		SetCoordinator(oldCoord)
+	})
+
+	require.NoError(t, StartProc())
+	l := currentLeaseID()
+	require.NotNil(t, l)
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for range 200 {
+			_ = l.get()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			conf.Get().ProcTTL = 60
+			Reload(nil)
+			conf.Get().ProcTTL = 120
+			Reload(nil)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 200 {
+			_ = l.get()
+		}
+	}()
+	wg.Wait()
+	require.NotPanics(t, func() {
+		Exit(nil)
+		Exit(nil)
 	})
 }

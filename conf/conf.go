@@ -3,15 +3,19 @@ package conf
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/go-gomail/gomail"
+	"github.com/go-sql-driver/mysql"
 	"github.com/gofrs/uuid"
 
 	"github.com/shunfei/cronsun/event"
@@ -20,29 +24,47 @@ import (
 )
 
 var (
-	Config      = new(Conf)
+	config      atomic.Pointer[Conf]
 	initialized bool
+	confMu      sync.Mutex
 
-	watcher  *fsnotify.Watcher
-	exitChan = make(chan struct{})
+	watcher   *fsnotify.Watcher
+	watcherMu sync.Mutex
+	exitChan  = make(chan struct{})
+	exitOnce  sync.Once
 )
+
+func init() {
+	config.Store(new(Conf))
+}
+
+// Get 返回当前配置快照；热加载通过原子替换指针发布新快照。
+func Get() *Conf {
+	return config.Load()
+}
 
 // Reset 重置初始化标记，主要供测试与重连场景使用。
 func Reset() {
+	confMu.Lock()
 	initialized = false
+	confMu.Unlock()
 }
 
 func Init(confFile string, watchConfiFile bool) error {
+	confMu.Lock()
+	defer confMu.Unlock()
 	if initialized {
 		return nil
 	}
 
-	if err := Config.parse(confFile); err != nil {
+	cf := new(Conf)
+	if err := cf.parse(confFile); err != nil {
 		return err
 	}
+	config.Store(cf)
 
 	if watchConfiFile {
-		if err := Config.watch(confFile); err != nil {
+		if err := cf.watch(confFile); err != nil {
 			return err
 		}
 	}
@@ -154,16 +176,16 @@ func (c *SQLConfig) Normalize() (driver, dsn string, err error) {
 			if dbName == "" {
 				return "", "", errors.New("Sql.Database is required for mysql")
 			}
-			auth := ""
-			if c.User != "" {
-				auth = c.User
-				if c.Password != "" {
-					auth += ":" + c.Password
-				}
-				auth += "@"
-			}
-			dsn = fmt.Sprintf("%stcp(%s:%d)/%s?parseTime=true&charset=utf8mb4&loc=Local",
-				auth, host, port, dbName)
+			mc := mysql.NewConfig()
+			mc.User = c.User
+			mc.Passwd = c.Password
+			mc.Net = "tcp"
+			mc.Addr = net.JoinHostPort(host, strconv.Itoa(port))
+			mc.DBName = dbName
+			mc.ParseTime = true
+			mc.Loc = time.Local
+			mc.Params = map[string]string{"charset": "utf8mb4"}
+			dsn = mc.FormatDSN()
 		}
 	case sqlDriverPostgres, "postgresql", "pg":
 		driver = sqlDriverPostgres
@@ -375,11 +397,13 @@ func (c *Conf) parse(confFile string) error {
 }
 
 func (c *Conf) watch(confFile string) error {
-	var err error
-	watcher, err = fsnotify.NewWatcher()
+	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
 	}
+	watcherMu.Lock()
+	watcher = w
+	watcherMu.Unlock()
 
 	go func() {
 		duration := 3 * time.Second
@@ -388,7 +412,7 @@ func (c *Conf) watch(confFile string) error {
 			select {
 			case <-exitChan:
 				return
-			case ev := <-watcher.Events:
+			case ev := <-w.Events:
 				// 保存文件时会产生多个事件
 				if ev.Op&(fsnotify.Write|fsnotify.Chmod) > 0 {
 					update = true
@@ -401,13 +425,13 @@ func (c *Conf) watch(confFile string) error {
 					update = false
 				}
 				timer.Reset(duration)
-			case err := <-watcher.Errors:
+			case err := <-w.Errors:
 				log.Warnf("config watcher err: %v", err)
 			}
 		}
 	}()
 
-	return watcher.Add(confFile)
+	return w.Add(confFile)
 }
 
 // 重新加载配置项
@@ -421,18 +445,24 @@ func (c *Conf) reload(confFile string) {
 		return
 	}
 
+	cur := Get()
 	// key 前缀选项与 SQL 连接需要重启
-	cf.Node, cf.Proc, cf.Cmd, cf.Once, cf.Csctl, cf.Lock, cf.Group, cf.Noticer = c.Node, c.Proc, c.Cmd, c.Once, c.Csctl, c.Lock, c.Group, c.Noticer
-	cf.SQL = c.SQL
-	cf.Sql = c.Sql
+	cf.Node, cf.Proc, cf.Cmd, cf.Once, cf.Csctl, cf.Lock, cf.Group, cf.Noticer = cur.Node, cur.Proc, cur.Cmd, cur.Once, cur.Csctl, cur.Lock, cur.Group, cur.Noticer
+	cf.SQL = cur.SQL
+	cf.Sql = cur.Sql
 
-	*c = *cf
+	config.Store(cf)
 	log.Infof("config file[%s] reload success", confFile)
 }
 
 func Exit(i any) {
-	close(exitChan)
-	if watcher != nil {
-		_ = watcher.Close()
-	}
+	exitOnce.Do(func() {
+		close(exitChan)
+		watcherMu.Lock()
+		w := watcher
+		watcherMu.Unlock()
+		if w != nil {
+			_ = w.Close()
+		}
+	})
 }

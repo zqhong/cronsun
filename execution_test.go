@@ -39,15 +39,15 @@ func stubJobLog(t *testing.T) *[]jobLogRecord {
 func setupExecConfig(t *testing.T) {
 	t.Helper()
 
-	oldProcReq, oldMail := conf.Config.ProcReq, conf.Config.Mail
+	oldProcReq, oldMail := conf.Get().ProcReq, conf.Get().Mail
 	t.Cleanup(func() {
-		conf.Config.ProcReq = oldProcReq
-		conf.Config.Mail = oldMail
+		conf.Get().ProcReq = oldProcReq
+		conf.Get().Mail = oldMail
 	})
 
 	// ProcReq > 0 时，短命令在延迟 put 前就被 Stop，不会访问 etcd。
-	conf.Config.ProcReq = 60
-	conf.Config.Mail = &conf.MailConf{Enable: false}
+	conf.Get().ProcReq = 60
+	conf.Get().Mail = &conf.MailConf{Enable: false}
 }
 
 func newExecJob(command string) *Job {
@@ -254,9 +254,9 @@ func newLockedCmd(t *testing.T, job *Job, kind int) *Cmd {
 }
 
 func TestCmdRun(t *testing.T) {
-	oldLockTTL := conf.Config.LockTTL
-	t.Cleanup(func() { conf.Config.LockTTL = oldLockTTL })
-	conf.Config.LockTTL = 300
+	oldLockTTL := conf.Get().LockTTL
+	t.Cleanup(func() { conf.Get().LockTTL = oldLockTTL })
+	conf.Get().LockTTL = 300
 	setupExecConfig(t)
 
 	t.Run("common job executes without lock", func(t *testing.T) {
@@ -576,4 +576,48 @@ func TestJobAndNodeString(t *testing.T) {
 
 	node := &Node{ID: "node1", PID: "1234"}
 	assert.Equal(t, "node[node1] pid[1234]", node.String())
+}
+
+func TestJobRuntimeConfigConcurrency(t *testing.T) {
+	setupExecConfig(t)
+	oldCreateLog := createJobLog
+	createJobLog = func(j *Job, t time.Time, rs string, success bool) {}
+	t.Cleanup(func() { createJobLog = oldCreateLog })
+
+	job := newExecJob("true")
+	rule := &JobRule{ID: "r1", Timer: "* * * * * *", Schedule: mustSchedule(t, "* * * * * *")}
+	cmd := &Cmd{Job: job, JobRule: rule}
+
+	newSrc := func(name string) *Job {
+		j := newExecJob("true")
+		j.ID = "job1"
+		j.Group = "default"
+		j.Name = name
+		return j
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for range 30 {
+			cmd.Run()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 100 {
+			job.ReplaceConfig(newSrc("updated"))
+			if i%10 == 0 {
+				job.RunWithRecovery()
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 100 {
+			cmd.snapshot()
+		}
+	}()
+	wg.Wait()
 }

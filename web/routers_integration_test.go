@@ -117,13 +117,13 @@ func TestIntegrationSessionAuth(t *testing.T) {
 		assert.Equal(t, cronsun.Administrator, info.Role)
 		cookies := r.Header.Values("Set-Cookie")
 		require.NotEmpty(t, cookies)
-		assert.Contains(t, cookies[0], conf.Config.Web.Session.CookieName+"=")
+		assert.Contains(t, cookies[0], conf.Get().Web.Session.CookieName+"=")
 		assert.Contains(t, cookies[0], "Max-Age=3600")
 
 		u, err := cronsun.GetAccountByEmail("admin@admin.com")
 		require.NoError(t, err)
 		require.NotEmpty(t, u.Session)
-		data, err := cronsun.DefaultRepository().Sessions.Get(context.Background(), conf.Config.Web.Session.StorePrefixPath+u.Session)
+		data, err := cronsun.DefaultRepository().Sessions.Get(context.Background(), conf.Get().Web.Session.StorePrefixPath+u.Session)
 		require.NoError(t, err)
 		assert.NotEmpty(t, data)
 
@@ -400,25 +400,25 @@ func TestIntegrationConfigurations(t *testing.T) {
 	assert.False(t, cfgResp.Alarm)
 	assert.Zero(t, cfgResp.LogExpirationDays)
 	require.NotNil(t, cfgResp.Security)
-	assert.Equal(t, conf.Config.Security.Open, cfgResp.Security.Open)
-	assert.Equal(t, conf.Config.Security.Users, cfgResp.Security.Users)
-	assert.Equal(t, conf.Config.Security.Ext, cfgResp.Security.Ext)
+	assert.Equal(t, conf.Get().Security.Open, cfgResp.Security.Open)
+	assert.Equal(t, conf.Get().Security.Users, cfgResp.Security.Users)
+	assert.Equal(t, conf.Get().Security.Ext, cfgResp.Security.Ext)
 
-	oldMail := conf.Config.Mail.Enable
-	oldEvery := conf.Config.Web.LogCleaner.EveryMinute
-	oldDays := conf.Config.Web.LogCleaner.ExpirationDays
-	oldOpen := conf.Config.Security.Open
+	oldMail := conf.Get().Mail.Enable
+	oldEvery := conf.Get().Web.LogCleaner.EveryMinute
+	oldDays := conf.Get().Web.LogCleaner.ExpirationDays
+	oldOpen := conf.Get().Security.Open
 	t.Cleanup(func() {
-		conf.Config.Mail.Enable = oldMail
-		conf.Config.Web.LogCleaner.EveryMinute = oldEvery
-		conf.Config.Web.LogCleaner.ExpirationDays = oldDays
-		conf.Config.Security.Open = oldOpen
+		conf.Get().Mail.Enable = oldMail
+		conf.Get().Web.LogCleaner.EveryMinute = oldEvery
+		conf.Get().Web.LogCleaner.ExpirationDays = oldDays
+		conf.Get().Security.Open = oldOpen
 	})
 
-	conf.Config.Mail.Enable = true
-	conf.Config.Web.LogCleaner.EveryMinute = 10
-	conf.Config.Web.LogCleaner.ExpirationDays = 5
-	conf.Config.Security.Open = true
+	conf.Get().Mail.Enable = true
+	conf.Get().Web.LogCleaner.EveryMinute = 10
+	conf.Get().Web.LogCleaner.ExpirationDays = 5
+	conf.Get().Security.Open = true
 
 	r = admin.get("/v1/configurations")
 	r.expect(t, http.StatusOK)

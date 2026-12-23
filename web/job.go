@@ -160,18 +160,19 @@ func (j *Job) UpdateJob(ctx *Context) {
 		job.ID = cronsun.NextID()
 	} else {
 		job.OldGroup = strings.TrimSpace(job.OldGroup)
-		if job.OldGroup != job.Group {
-			if err = repo.Jobs.Delete(context.Background(), job.OldGroup, job.ID); err != nil {
-				log.Errorf("failed to remove old job[%s/%s], err: %s.", job.OldGroup, job.ID, err.Error())
-				outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
-				return
-			}
+		if job.OldGroup == "" {
+			job.OldGroup = job.Group
 		}
 	}
 
-	if !isCreate && job.OldGroup == job.Group && job.Version > 0 {
+	switch {
+	case isCreate:
+		err = repo.Jobs.Put(context.Background(), job.Job)
+	case job.OldGroup != job.Group:
+		err = repo.Jobs.Move(context.Background(), job.Job, job.OldGroup, job.Version)
+	case job.Version > 0:
 		err = repo.Jobs.Update(context.Background(), job.Job, job.Version)
-	} else {
+	default:
 		err = repo.Jobs.Put(context.Background(), job.Job)
 	}
 	if err != nil {
@@ -252,12 +253,14 @@ func (j *Job) GetList(ctx *Context) {
 	} else {
 		for i := range jobList {
 			jobList[i].LatestStatus = m[jobList[i].ID]
-			nt := jobList[i].GetNextRunTime()
-			if nt.IsZero() {
-				jobList[i].NextRunTime = "NO!!"
-			} else {
-				jobList[i].NextRunTime = nt.Format("2006-01-02 15:04:05")
-			}
+		}
+	}
+	for i := range jobList {
+		nt := jobList[i].GetNextRunTime()
+		if nt.IsZero() {
+			jobList[i].NextRunTime = "NO!!"
+		} else {
+			jobList[i].NextRunTime = nt.Format("2006-01-02 15:04:05")
 		}
 	}
 
@@ -293,7 +296,7 @@ func (j *Job) GetJobNodes(ctx *Context) {
 				inNodes = append(inNodes, g.NodeIDs...)
 			}
 		}
-		exNodes = append(exNodes, job.Rules[i].ExcludeNodeIDs...)
+		exNodes = job.Rules[i].ExcludeNodeIDs
 		inNodes = SubtractStringArray(inNodes, exNodes)
 		nodes = append(nodes, inNodes...)
 	}

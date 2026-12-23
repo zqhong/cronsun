@@ -252,3 +252,125 @@ func TestNodeStopUsesServices(t *testing.T) {
 	assert.False(t, store.nodes[0].Alived)
 	assert.Equal(t, []string{"node1"}, coord.deletedPresence)
 }
+
+func TestNodeWatchCsctlIncludeExclude(t *testing.T) {
+	store := &testNodeStore{}
+	coord := newNodeTestCoordinator()
+	coord.csctlCh = make(chan cronsun.CsctlEvent, 4)
+	n := newTestNode()
+	n.repo = &cronsun.Repository{Nodes: store}
+	n.coord = coord
+
+	coord.csctlCh <- cronsun.CsctlEvent{Cmd: &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdSync, Include: []string{"other"}}}
+	coord.csctlCh <- cronsun.CsctlEvent{Cmd: &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdRmOld, Exclude: []string{"node1"}}}
+	coord.csctlCh <- cronsun.CsctlEvent{Cmd: &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdSync, Exclude: []string{"other"}}}
+	close(coord.csctlCh)
+
+	n.watchCsctl()
+
+	require.Len(t, store.nodes, 1)
+	assert.Same(t, n.Node, store.nodes[0])
+	assert.Empty(t, store.deleted)
+	assert.Empty(t, coord.deletedPresence)
+}
+
+type orderTestCoordinator struct {
+	*nodeTestCoordinator
+
+	mu             sync.Mutex
+	watchJobsFirst bool
+	listBefore     bool
+}
+
+func (c *orderTestCoordinator) WatchJobs(ctx context.Context) (<-chan cronsun.JobEvent, error) {
+	c.mu.Lock()
+	c.watchJobsFirst = true
+	c.mu.Unlock()
+	return nil, nil
+}
+
+func (c *orderTestCoordinator) markListed() {
+	c.mu.Lock()
+	if !c.watchJobsFirst {
+		c.listBefore = true
+	}
+	c.mu.Unlock()
+}
+
+type orderJobStore struct {
+	cronsun.JobStore
+	coord *orderTestCoordinator
+}
+
+func (s *orderJobStore) List(ctx context.Context, group string) ([]*cronsun.Job, error) {
+	s.coord.markListed()
+	return nil, nil
+}
+
+type orderGroupStore struct {
+	cronsun.GroupStore
+	coord *orderTestCoordinator
+}
+
+func (s *orderGroupStore) List(ctx context.Context) ([]*cronsun.Group, error) {
+	s.coord.markListed()
+	return nil, nil
+}
+
+func TestNodeRunOpensWatchersBeforeLoadingJobs(t *testing.T) {
+	coord := &orderTestCoordinator{nodeTestCoordinator: newNodeTestCoordinator()}
+	repo := &cronsun.Repository{
+		Jobs:   &orderJobStore{coord: coord},
+		Groups: &orderGroupStore{coord: coord},
+		Nodes:  &testNodeStore{},
+	}
+	cfg := &conf.Conf{
+		UUIDFile: filepath.Join(t.TempDir(), "uuid"),
+		PIDFile:  filepath.Join(t.TempDir(), "node.pid"),
+		TTL:      10,
+	}
+	n, err := NewNodeWithServices(cfg, repo, coord)
+	require.NoError(t, err)
+	require.NoError(t, n.Run())
+	n.Stop(nil)
+
+	coord.mu.Lock()
+	defer coord.mu.Unlock()
+	assert.True(t, coord.watchJobsFirst)
+	assert.False(t, coord.listBefore)
+}
+
+func TestNodeWatcherConcurrentAccess(t *testing.T) {
+	n := newTestNode()
+	n.groups["g1"] = &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
+	jobsCh := make(chan cronsun.JobEvent, 128)
+	groupsCh := make(chan cronsun.GroupEvent, 128)
+
+	for i := range 20 {
+		id := "job" + strconv.Itoa(i)
+		rule := mustTestRule(t, "r1", "0 0 0 1 1 *", []string{"g1"}, nil, nil)
+		job := newTestJob(id, "jobgroup", rule)
+		jobsCh <- cronsun.JobEvent{Type: cronsun.EventCreate, Job: job}
+		updated := newTestJob(id, "jobgroup", rule)
+		updated.Name = "updated"
+		jobsCh <- cronsun.JobEvent{Type: cronsun.EventModify, Job: updated}
+		groupsCh <- cronsun.GroupEvent{Type: cronsun.EventModify, Group: &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}}
+		if i%3 == 0 {
+			jobsCh <- cronsun.JobEvent{Type: cronsun.EventDelete, ID: id}
+		}
+	}
+	close(jobsCh)
+	close(groupsCh)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		n.consumeJobs(jobsCh)
+	}()
+	go func() {
+		defer wg.Done()
+		n.consumeGroups(groupsCh)
+	}()
+	wg.Wait()
+}

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -1144,4 +1145,60 @@ func TestNewNode(t *testing.T) {
 	group := &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
 	n.addGroup(group)
 	assert.Same(t, group, n.groups["g1"])
+}
+
+type staticJobStore struct {
+	cronsun.JobStore
+	job *cronsun.Job
+}
+
+func (s *staticJobStore) Get(ctx context.Context, group, id string) (*cronsun.Job, error) {
+	return s.job, nil
+}
+
+func TestNodeDelIDsClearedOnRecreate(t *testing.T) {
+	n := newTestNode()
+	rule := mustTestRule(t, "r1", "* * * * * *", []string{"g2"}, nil, nil)
+	n.groups["g2"] = &cronsun.Group{ID: "g2", NodeIDs: []string{"node2"}}
+	job := newTestJob("job1", "jobgroup", rule)
+	n.addJob(job, false)
+	n.delJob("job1")
+	require.True(t, n.delIDs["job1"])
+
+	n.addJob(newTestJob("job1", "jobgroup", rule), false)
+	assert.False(t, n.delIDs["job1"])
+
+	n.delJob("job1")
+	require.True(t, n.delIDs["job1"])
+	n.modJob(newTestJob("job1", "jobgroup", rule))
+	assert.False(t, n.delIDs["job1"])
+}
+
+func TestNodeGroupAddNodeNormalizesJob(t *testing.T) {
+	n := newTestNode()
+	rule := mustTestRule(t, "r1", "* * * * * *", []string{"g2"}, nil, nil)
+	n.groups["g2"] = &cronsun.Group{ID: "g2", NodeIDs: []string{"node2"}}
+	n.addJob(newTestJob("job1", "jobgroup", rule), false)
+
+	repoJob := newTestJob("job1", "jobgroup", rule)
+	repoJob.Kind = cronsun.KindAlone
+	repoJob.Parallels = 3
+	n.repo = &cronsun.Repository{Jobs: &staticJobStore{job: repoJob}}
+
+	n.groupAddNode(&cronsun.Group{ID: "g2", NodeIDs: []string{"node1", "node2"}})
+
+	require.Contains(t, n.jobs, "job1")
+	assert.Equal(t, int64(1), n.jobs["job1"].Parallels)
+	require.Contains(t, n.cmds, "job1r1")
+	assert.False(t, n.delIDs["job1"])
+}
+
+func TestKillExcutingProcRejectsInvalidPID(t *testing.T) {
+	for _, id := range []string{"", "abc", "0", "1", "-5"} {
+		_, err := parseKillPID(id)
+		assert.Error(t, err, "pid %q should be rejected", id)
+	}
+	pid, err := parseKillPID("12345")
+	require.NoError(t, err)
+	assert.Equal(t, 12345, pid)
 }

@@ -39,7 +39,7 @@ func main() {
 		return
 	}
 
-	n, err := node.NewNode(conf.Config)
+	n, err := node.NewNode(conf.Get())
 	if err != nil {
 		log.Errorf(err.Error())
 		return

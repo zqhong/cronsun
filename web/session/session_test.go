@@ -93,13 +93,50 @@ func TestSessionManagerMissingCookieSession(t *testing.T) {
 	store := newMemorySessionStore()
 	mgr := NewManager(store, testSessionConfig())
 
+	unknown := strings.Repeat("a", 32)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.AddCookie(&http.Cookie{Name: "test_sid", Value: "unknown"})
+	req.AddCookie(&http.Cookie{Name: "test_sid", Value: unknown})
 	sess, err := mgr.Get(httptest.NewRecorder(), req)
 	require.NoError(t, err)
 	require.NotNil(t, sess)
-	assert.Equal(t, "unknown", sess.ID())
+	assert.Equal(t, unknown, sess.ID())
 	assert.Empty(t, sess.Email)
+}
+
+func TestSessionManagerInvalidCookieGeneratesNewKey(t *testing.T) {
+	store := newMemorySessionStore()
+	mgr := NewManager(store, testSessionConfig())
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "test_sid", Value: "bad-key"})
+	sess, err := mgr.Get(rec, req)
+	require.NoError(t, err)
+	require.NotNil(t, sess)
+	assert.Len(t, sess.ID(), 32)
+	assert.NotEqual(t, "bad-key", sess.ID())
+	assert.Contains(t, rec.Result().Header.Get("Set-Cookie"), "test_sid="+sess.ID())
+}
+
+func TestSessionDirtyTracksChanges(t *testing.T) {
+	store := newMemorySessionStore()
+	mgr := NewManager(store, testSessionConfig())
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	sess, err := mgr.Get(httptest.NewRecorder(), req)
+	require.NoError(t, err)
+	assert.False(t, sess.Dirty())
+
+	sess.Email = "a@b.c"
+	assert.True(t, sess.Dirty())
+
+	require.NoError(t, sess.Store())
+	assert.False(t, sess.Dirty())
+
+	sess.Data["role"] = cronsun.Developer
+	assert.True(t, sess.Dirty())
+	require.NoError(t, sess.Store())
+	assert.False(t, sess.Dirty())
 }
 
 func TestSessionManagerClean(t *testing.T) {

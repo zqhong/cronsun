@@ -83,7 +83,7 @@ func DeleteGroupByID(id string) error {
 }
 
 func GroupKey(id string) string {
-	return conf.Config.Group + id
+	return conf.Get().Group + id
 }
 
 func (g *Group) Key() string {

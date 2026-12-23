@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/gob"
 	"errors"
+	"maps"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/shunfei/cronsun"
@@ -41,6 +43,27 @@ type Session struct {
 	m   SessionManager
 	key string
 	storeData
+
+	// original 记录上次持久化/加载时的数据快照，用于判断会话是否发生变更。
+	original storeData
+}
+
+func cloneStoreData(sd storeData) storeData {
+	cp := storeData{Email: sd.Email}
+	if sd.Data != nil {
+		cp.Data = make(map[any]any, len(sd.Data))
+		maps.Copy(cp.Data, sd.Data)
+	}
+	return cp
+}
+
+// Dirty 返回会话内容相对上次加载/保存是否发生变化。
+func (s *Session) Dirty() bool {
+	return !reflect.DeepEqual(s.storeData, s.original)
+}
+
+func (s *Session) markClean() {
+	s.original = cloneStoreData(s.storeData)
 }
 
 func (s *Session) ID() string {
@@ -48,11 +71,12 @@ func (s *Session) ID() string {
 }
 
 func (s *Session) Store() error {
-	err := s.m.Store(s)
-	if err != nil {
+	if err := s.m.Store(s); err != nil {
 		log.Errorf("Failed to store session[%s]: %s", s.key, err.Error())
+		return err
 	}
-	return err
+	s.markClean()
+	return nil
 }
 
 // Manager 基于 SessionStore 实现会话的读取、保存与过期。
@@ -68,12 +92,27 @@ func NewManager(store cronsun.SessionStore, cfg conf.SessionConfig) *StoreManage
 	}
 }
 
+func validSessionKey(key string) bool {
+	if len(key) != 32 {
+		return false
+	}
+	for i := range len(key) {
+		if bytes.IndexByte(cookieCharacters, key[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *StoreManager) Get(w http.ResponseWriter, r *http.Request) (sess *Session, err error) {
 	c, err := r.Cookie(s.conf.CookieName)
 	if err != nil && !errors.Is(err, http.ErrNoCookie) {
 		log.Infof("get cookie err: %s", err.Error())
 	} else {
 		err = nil
+	}
+	if c != nil && !validSessionKey(c.Value) {
+		c = nil
 	}
 
 	sess = &Session{
@@ -94,18 +133,21 @@ func (s *StoreManager) Get(w http.ResponseWriter, r *http.Request) (sess *Sessio
 		}
 		http.SetCookie(w, c)
 		r.AddCookie(c)
+		sess.markClean()
 
 		return
 	}
 
 	sess.key = c.Value
 	if s.store == nil {
+		sess.markClean()
 		return sess, cronsun.ErrNotInitialized
 	}
 
 	data, err := s.store.Get(context.Background(), s.storeKey(c.Value))
 	if err != nil {
 		if errors.Is(err, cronsun.ErrNotFound) {
+			sess.markClean()
 			return sess, nil
 		}
 		return nil, err
@@ -115,6 +157,10 @@ func (s *StoreManager) Get(w http.ResponseWriter, r *http.Request) (sess *Sessio
 	if err := dec.Decode(&sess.storeData); err != nil {
 		return nil, err
 	}
+	if sess.Data == nil {
+		sess.Data = make(map[any]any, 2)
+	}
+	sess.markClean()
 	return sess, nil
 }
 

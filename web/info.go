@@ -16,35 +16,29 @@ func (inf *Info) Overview(ctx *Context) {
 		JobExecutedDaily []*cronsun.StatExecuted `json:"jobExecutedDaily"`
 	}{}
 
-	const day = 24 * time.Hour
-	days := 7
+	const days = 7
 
 	overview.JobExecuted, _ = cronsun.JobLogStat()
 	end := time.Now()
-	begin := end.Add(time.Duration(1-days) * day)
+	begin := end.AddDate(0, 0, 1-days)
 	statList, _ := cronsun.JobLogDailyStat(begin, end)
+	statByDate := make(map[string]*cronsun.StatExecuted, len(statList))
+	for _, se := range statList {
+		if se != nil {
+			statByDate[se.Date] = se
+		}
+	}
 	list := make([]*cronsun.StatExecuted, days)
 	cur := begin
 
 	for i := range days {
 		date := cur.Format("2006-01-02")
-		var se *cronsun.StatExecuted
-
-		for j := range statList {
-			if statList[j].Date == date {
-				se = statList[j]
-				statList = statList[1:]
-				break
-			}
-		}
-
-		if se != nil {
+		if se, ok := statByDate[date]; ok {
 			list[i] = se
 		} else {
 			list[i] = &cronsun.StatExecuted{Date: date}
 		}
-
-		cur = cur.Add(day)
+		cur = cur.AddDate(0, 0, 1)
 	}
 
 	overview.JobExecutedDaily = list

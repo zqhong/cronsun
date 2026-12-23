@@ -74,14 +74,17 @@ var BackupCmd = &cobra.Command{
 			{name: backupKindJob, entries: func() ([]backupEntry, error) { return collectJobEntries(repo) }},
 			{name: backupKindGroup, entries: func() ([]backupEntry, error) { return collectGroupEntries(repo) }},
 		} {
-			zf, err := zw.Create(target.name)
+			var zf io.Writer
+			zf, err = zw.Create(target.name)
 			ea.ExitOnErr(err)
-			entries, err := target.entries()
+			var entries []backupEntry
+			entries, err = target.entries()
 			ea.ExitOnErr(err)
 			ea.ExitOnErr(storeEntries(zf, entries))
 		}
 
-		ea.ExitOnErr(zw.Close())
+		err = zw.Close()
+		ea.ExitOnErr(err)
 	},
 }
 

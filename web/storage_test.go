@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +27,9 @@ type webJobStore struct {
 	updateErr error
 	putCalled bool
 	deleted   []string
+	moveCalls int
+	moveOld   string
+	moveVer   int64
 }
 
 func (s *webJobStore) Get(ctx context.Context, group, id string) (*cronsun.Job, error) {
@@ -52,6 +56,14 @@ func (s *webJobStore) Update(ctx context.Context, job *cronsun.Job, version int6
 
 func (s *webJobStore) Delete(ctx context.Context, group, id string) error {
 	s.deleted = append(s.deleted, group+"/"+id)
+	return nil
+}
+
+func (s *webJobStore) Move(ctx context.Context, job *cronsun.Job, oldGroup string, version int64) error {
+	s.moveCalls++
+	s.moveOld = oldGroup
+	s.moveVer = version
+	s.updated = job
 	return nil
 }
 
@@ -198,9 +210,9 @@ func TestProcsFetchOptionsMatch(t *testing.T) {
 }
 
 func TestUpdateJobUsesVersion(t *testing.T) {
-	oldSecurity := conf.Config.Security
-	conf.Config.Security = &conf.Security{Open: false}
-	t.Cleanup(func() { conf.Config.Security = oldSecurity })
+	oldSecurity := conf.Get().Security
+	conf.Get().Security = &conf.Security{Open: false}
+	t.Cleanup(func() { conf.Get().Security = oldSecurity })
 
 	store := &webJobStore{}
 	installWebRepository(t, &cronsun.Repository{Jobs: store})
@@ -235,4 +247,124 @@ func TestUpdateJobUsesVersion(t *testing.T) {
 	(&Job{}).UpdateJob(newContext(rec, req))
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.True(t, store.putCalled)
+}
+
+func TestUpdateJobEmptyOldGroupDoesNotBypassOptimisticLock(t *testing.T) {
+	oldSecurity := conf.Get().Security
+	conf.Get().Security = &conf.Security{Open: false}
+	t.Cleanup(func() { conf.Get().Security = oldSecurity })
+
+	store := &webJobStore{}
+	installWebRepository(t, &cronsun.Repository{Jobs: store})
+
+	payload := map[string]any{
+		"id":      "j1",
+		"name":    "job",
+		"group":   "default",
+		"cmd":     "echo hi",
+		"version": 5,
+		"rules":   []map[string]any{{"id": "r1", "timer": "* * * * * *"}},
+	}
+	body, err := json.Marshal(payload)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPut, "/v1/job", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	(&Job{}).UpdateJob(newContext(rec, req))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, int64(5), store.updateVer)
+	assert.False(t, store.putCalled)
+	assert.Empty(t, store.deleted)
+}
+
+func TestUpdateJobMoveUsesAtomicMove(t *testing.T) {
+	oldSecurity := conf.Get().Security
+	conf.Get().Security = &conf.Security{Open: false}
+	t.Cleanup(func() { conf.Get().Security = oldSecurity })
+
+	store := &webJobStore{}
+	installWebRepository(t, &cronsun.Repository{Jobs: store})
+
+	payload := map[string]any{
+		"id":       "j1",
+		"oldGroup": "g1",
+		"name":     "job",
+		"group":    "g2",
+		"cmd":      "echo hi",
+		"version":  7,
+		"rules":    []map[string]any{{"id": "r1", "timer": "* * * * * *"}},
+	}
+	body, err := json.Marshal(payload)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPut, "/v1/job", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	(&Job{}).UpdateJob(newContext(rec, req))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, 1, store.moveCalls)
+	assert.Equal(t, "g1", store.moveOld)
+	assert.Equal(t, int64(7), store.moveVer)
+	assert.Empty(t, store.deleted)
+	assert.False(t, store.putCalled)
+}
+
+func TestGetJobNodesExcludesArePerRule(t *testing.T) {
+	job := &cronsun.Job{
+		ID:    "j1",
+		Group: "g1",
+		Rules: []*cronsun.JobRule{
+			{ID: "r1", Timer: "0 0 * * *", NodeIDs: []string{"n1"}, ExcludeNodeIDs: []string{"n2"}},
+			{ID: "r2", Timer: "0 0 * * *", NodeIDs: []string{"n2"}},
+		},
+	}
+	installWebRepository(t, &cronsun.Repository{
+		Jobs:   &webJobStore{job: job},
+		Groups: &webGroupStore{},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/job/g1-j1/nodes", nil)
+	req = mux.SetURLVars(req, map[string]string{"group": "g1", "id": "j1"})
+	rec := httptest.NewRecorder()
+	(&Job{}).GetJobNodes(newContext(rec, req))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var nodes []string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &nodes))
+	assert.ElementsMatch(t, []string{"n1", "n2"}, nodes)
+}
+
+type failingJobLogStore struct {
+	cronsun.JobLogStore
+}
+
+func (s *failingJobLogStore) LatestByJobIDs(ctx context.Context, jobIDs []string) (map[string]*cronsun.JobLatestLog, error) {
+	return nil, errors.New("latest log unavailable")
+}
+
+func TestGetListComputesNextRunTimeWhenLatestLogQueryFails(t *testing.T) {
+	job := &cronsun.Job{
+		ID:    "j1",
+		Group: "g1",
+		Rules: []*cronsun.JobRule{{ID: "r1", Timer: "0 0 * * *"}},
+	}
+	installWebRepository(t, &cronsun.Repository{
+		Jobs:    &webJobStore{jobs: []*cronsun.Job{job}},
+		JobLogs: &failingJobLogStore{},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/jobs", nil)
+	rec := httptest.NewRecorder()
+	(&Job{}).GetList(newContext(rec, req))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var list []struct {
+		ID          string `json:"id"`
+		NextRunTime string `json:"nextRunTime"`
+		Latest      any    `json:"latestStatus"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	require.Len(t, list, 1)
+	assert.Equal(t, "j1", list[0].ID)
+	assert.NotEmpty(t, list[0].NextRunTime)
+	assert.NotEqual(t, "NO!!", list[0].NextRunTime)
 }

@@ -100,12 +100,12 @@ func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
 		EndTime:   et,
 	}
 
-	if conf.Config.Web != nil && conf.Config.Web.LogCleaner.EveryMinute > 0 {
+	if conf.Get().Web != nil && conf.Get().Web.LogCleaner.EveryMinute > 0 {
 		var expiration int
 		if j.LogExpiration > 0 {
 			expiration = j.LogExpiration
 		} else {
-			expiration = conf.Config.Web.LogCleaner.ExpirationDays
+			expiration = conf.Get().Web.LogCleaner.ExpirationDays
 		}
 		jl.Cleanup = jl.EndTime.Add(time.Duration(expiration) * time.Hour * 24)
 	}

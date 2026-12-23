@@ -34,6 +34,8 @@ func (l link) add(gid, jid, rid, gname string) {
 			rules: make(map[string]bool),
 		}
 		js[jid] = j
+	} else if gname != "" {
+		j.gname = gname
 	}
 
 	j.rules[rid] = true
@@ -53,6 +55,15 @@ func (l link) delJob(job *cronsun.Job) {
 			l.delGroupJob(gid, job.ID)
 		}
 	}
+}
+
+func (l link) hasJob(jid string) bool {
+	for _, js := range l {
+		if _, ok := js[jid]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func (l link) delGroupJob(gid, jid string) {

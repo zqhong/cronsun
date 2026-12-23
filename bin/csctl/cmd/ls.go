@@ -52,7 +52,7 @@ var LsCmd = &cobra.Command{
 			} else {
 				fmt.Print("No" + "\t\t")
 			}
-
+			fmt.Println()
 		}
 	},
 }
