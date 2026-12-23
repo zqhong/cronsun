@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -149,22 +150,9 @@ func (n *Node) GetNodes(ctx *Context) {
 		return
 	}
 
-	coord := cronsun.DefaultCoordinator()
-	if coord == nil {
-		log.Errorf("failed to fetch connected nodes: %s", cronsun.ErrNotInitialized.Error())
-	} else {
-		ids, err := coord.ListConnectedNodes(context.Background())
-		if err == nil {
-			connected := make(map[string]bool, len(ids))
-			for _, id := range ids {
-				connected[id] = true
-			}
-			for i := range nodes {
-				nodes[i].Connected = connected[nodes[i].ID]
-			}
-		} else {
-			log.Errorf("failed to fetch connected nodes: %s", err.Error())
-		}
+	now := time.Now()
+	for i := range nodes {
+		nodes[i].Connected = nodes[i].ExpireAt.After(now)
 	}
 
 	outJSONWithCode(ctx.W, http.StatusOK, nodes)
@@ -179,18 +167,12 @@ func (n *Node) DeleteNode(ctx *Context) {
 		return
 	}
 
-	coord := cronsun.DefaultCoordinator()
-	if coord == nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
-		return
-	}
-
-	_, exists, err := coord.GetNodePresence(context.Background(), ip)
-	if err != nil {
+	node, err := cronsun.GetNodesByID(ip)
+	if err != nil && !errors.Is(err, cronsun.ErrNotFound) {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if exists {
+	if node != nil && node.ExpireAt.After(time.Now()) {
 		outJSONWithCode(ctx.W, http.StatusBadRequest, "can not remove a running node.")
 		return
 	}

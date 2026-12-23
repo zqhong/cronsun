@@ -22,7 +22,7 @@ import (
 
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/ent"
-	"github.com/shunfei/cronsun/ent/change"
+	"github.com/shunfei/cronsun/ent/instruction"
 	"github.com/shunfei/cronsun/ent/joblock"
 	"github.com/shunfei/cronsun/log"
 )
@@ -33,24 +33,13 @@ const (
 	dialectPostgres = "postgres"
 
 	// 内部串行化锁：MySQL/PostgreSQL 的自增 ID 在事务提交前分配，
-	// 所有写 changes 的事务必须先更新对应行以串行化提交顺序，避免 watcher 跳过未提交事件。
-	sqlSerializeChanges = "__cronsun_internal_changes"
+	// 写 instructions 的事务必须先更新对应行以串行化提交顺序，避免轮询游标跳过未提交指令。
+	sqlSerializeInstructions = "__cronsun_internal_instructions"
 
-	// legacyJobLatestLogLock 是旧版本用于串行化最新日志写入的内部锁，升级后清理。
-	legacyJobLatestLogLock = "__cronsun_internal_job_latest_log"
-
-	// sweeperInterval 与 changes 清理周期，仅由 web 进程启动。
-	sweeperInterval       = 2 * time.Second
-	changeCleanupInterval = 10 * time.Minute
-	changeRetention       = 24 * time.Hour
-
-	sqlTopicJobs    = "jobs"
-	sqlTopicGroups  = "groups"
-	sqlTopicOnce    = "once"
-	sqlTopicCsctl   = "csctl"
-	sqlTopicProcs   = "procs"
-	sqlTopicNode    = "node"
-	sqlTopicNotices = "notices"
+	// sweeperInterval 与指令清理周期，仅由 web 进程启动。
+	sweeperInterval            = 2 * time.Second
+	instructionCleanupInterval = 10 * time.Minute
+	instructionRetention       = 24 * time.Hour
 )
 
 // SQLStorage 聚合 SQL 后端的所有仓储与协调器实现。
@@ -71,9 +60,6 @@ type sqlBackend struct {
 	client  *ent.Client
 	db      *sql.DB
 	dialect string
-	done    chan struct{}
-	ctx     context.Context //nolint:containedctx // 共享变更轮询的生命周期上下文
-	cancel  context.CancelFunc
 }
 
 // OpenSQL 打开 SQL 数据库、执行 ent 迁移并返回 SQL 存储实现。
@@ -104,11 +90,6 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		return nil, err
 	}
 
-	if err := dedupeJobLatestLogs(ctx, db); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-
 	drv := entsql.OpenDB(driver, db)
 	client := ent.NewClient(ent.Driver(drv))
 	if err := client.Schema.Create(ctx); err != nil {
@@ -117,14 +98,10 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		return nil, err
 	}
 
-	feedCtx, feedCancel := context.WithCancel(context.Background())
 	backend := &sqlBackend{
 		client:  client,
 		db:      db,
 		dialect: driver,
-		done:    make(chan struct{}),
-		ctx:     feedCtx,
-		cancel:  feedCancel,
 	}
 	coord := newSQLCoordinator(backend)
 	s := &SQLStorage{
@@ -149,29 +126,6 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		Stats:    &sqlStatStore{backend: backend},
 	}
 	return s, nil
-}
-
-// dedupeJobLatestLogs 在建唯一索引前清理历史重复的最新日志，每个 (node_id, job_group, job_id) 仅保留最新一条。
-func dedupeJobLatestLogs(ctx context.Context, db *sql.DB) error {
-	query := "DELETE FROM job_latest_logs WHERE id NOT IN (" +
-		"SELECT keep_id FROM (" +
-		"SELECT MAX(id) AS keep_id FROM job_latest_logs GROUP BY node_id, job_group, job_id" +
-		") AS keep_rows)"
-	_, err := db.ExecContext(ctx, query)
-	if err != nil && isMissingTableErr(err) {
-		return nil
-	}
-	return err
-}
-
-func isMissingTableErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "no such table") ||
-		strings.Contains(msg, "doesn't exist") ||
-		strings.Contains(msg, "does not exist")
 }
 
 func normalizeSQLiteDSN(driver, dsn string) string {
@@ -244,7 +198,7 @@ func (s *SQLStorage) DB() *sql.DB {
 func (s *SQLStorage) Reset(ctx context.Context) error {
 	var errs []error
 	for _, fn := range []func() error{
-		func() error { _, err := s.client.Change.Delete().Exec(ctx); return err },
+		func() error { _, err := s.client.Instruction.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.Job.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.NodeGroup.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.Node.Delete().Exec(ctx); return err },
@@ -255,13 +209,11 @@ func (s *SQLStorage) Reset(ctx context.Context) error {
 		func() error { _, err := s.client.Session.Delete().Exec(ctx); return err },
 		func() error {
 			_, err := s.client.JobLock.Delete().
-				Where(joblock.LockKeyNotIn(sqlSerializeChanges)).
+				Where(joblock.LockKeyNotIn(sqlSerializeInstructions)).
 				Exec(ctx)
 			return err
 		},
-		func() error { _, err := s.client.NodePresence.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.Proc.Delete().Exec(ctx); return err },
-		func() error { _, err := s.client.NodeAlert.Delete().Exec(ctx); return err },
 	} {
 		if err := fn(); err != nil {
 			errs = append(errs, err)
@@ -278,28 +230,26 @@ func (s *SQLStorage) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
 		close(s.stopCh)
-		close(s.backend.done)
-		s.backend.cancel()
 		s.wg.Wait()
 		err = errors.Join(s.client.Close(), s.db.Close())
 	})
 	return err
 }
 
-// CleanupChanges 删除早于 before 的变更事件记录，避免 changes 表无限增长。
-func (s *SQLStorage) CleanupChanges(ctx context.Context, before time.Time) error {
-	_, err := s.client.Change.Delete().Where(change.CreatedAtLT(before)).Exec(ctx)
+// CleanupInstructions 删除早于 before 的指令/通知记录，避免 instructions 表无限增长。
+func (s *SQLStorage) CleanupInstructions(ctx context.Context, before time.Time) error {
+	_, err := s.client.Instruction.Delete().Where(instruction.CreatedAtLT(before)).Exec(ctx)
 	return err
 }
 
-// StartSweeper 启动后台过期清理任务（节点在线记录、执行中进程、会话、过期锁与变更记录）。
+// StartSweeper 启动后台过期清理任务（执行中进程、会话、过期锁与历史指令）。
 // 该任务幂等且应仅由 web 进程调用，避免每个 node 进程重复执行。
 func (s *SQLStorage) StartSweeper() {
 	s.sweeperOnce.Do(func() {
 		s.wg.Go(func() {
 			ticker := time.NewTicker(sweeperInterval)
 			defer ticker.Stop()
-			cleanupTicker := time.NewTicker(changeCleanupInterval)
+			cleanupTicker := time.NewTicker(instructionCleanupInterval)
 			defer cleanupTicker.Stop()
 			for {
 				select {
@@ -308,8 +258,8 @@ func (s *SQLStorage) StartSweeper() {
 				case <-ticker.C:
 					s.coord.expireAll(context.Background())
 				case <-cleanupTicker.C:
-					if err := s.CleanupChanges(context.Background(), time.Now().Add(-changeRetention)); err != nil {
-						log.Warnf("cleanup changes err: %s", err.Error())
+					if err := s.CleanupInstructions(context.Background(), time.Now().Add(-instructionRetention)); err != nil {
+						log.Warnf("cleanup instructions err: %s", err.Error())
 					}
 				}
 			}
@@ -325,7 +275,7 @@ func newRecordID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func marshalChangePayload(payload any) (string, error) {
+func marshalPayload(payload any) (string, error) {
 	var p string
 	switch v := payload.(type) {
 	case nil:
@@ -344,12 +294,7 @@ func marshalChangePayload(payload any) (string, error) {
 }
 
 func (s *SQLStorage) ensureSerializationLocks(ctx context.Context) error {
-	if _, err := s.client.JobLock.Delete().
-		Where(joblock.LockKeyEQ(legacyJobLatestLogLock)).
-		Exec(ctx); err != nil {
-		return err
-	}
-	for _, key := range []string{sqlSerializeChanges} {
+	for _, key := range []string{sqlSerializeInstructions} {
 		_, err := s.client.JobLock.Query().Where(joblock.LockKeyEQ(key)).Only(ctx)
 		if err == nil {
 			continue
@@ -387,23 +332,6 @@ func (b *sqlBackend) serializeWrites(ctx context.Context, tx *ent.Tx, key string
 		return fmt.Errorf("internal serialization lock %q is missing", key)
 	}
 	return nil
-}
-
-func (b *sqlBackend) appendChange(ctx context.Context, tx *ent.Tx, topic, key string, typ EventType, payload any) error {
-	if err := b.serializeWrites(ctx, tx, sqlSerializeChanges); err != nil {
-		return err
-	}
-	p, err := marshalChangePayload(payload)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Change.Create().
-		SetTopic(topic).
-		SetEntityKey(key).
-		SetEventType(int(typ)).
-		SetPayload(p).
-		Save(ctx)
-	return err
 }
 
 // retryUniqueWrite 在并发创建引发唯一约束冲突时重试，重试通常会走到更新分支。
@@ -448,15 +376,6 @@ func isUniqueViolation(err error) bool {
 		strings.Contains(msg, "duplicate entry") ||
 		strings.Contains(msg, "duplicate key") ||
 		strings.Contains(msg, "unique failed")
-}
-
-func emitEvent[T any](ctx context.Context, ch chan<- T, ev T) bool {
-	select {
-	case ch <- ev:
-		return true
-	case <-ctx.Done():
-		return false
-	}
 }
 
 func jobRulesJSON(job *Job) (rules, to string, err error) {
@@ -616,6 +535,9 @@ func nodeFromEnt(e *ent.Node) *Node {
 	}
 	if e.DownTime != nil {
 		n.DownTime = *e.DownTime
+	}
+	if e.ExpireAt != nil {
+		n.ExpireAt = *e.ExpireAt
 	}
 	return n
 }

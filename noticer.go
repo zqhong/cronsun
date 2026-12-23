@@ -161,70 +161,102 @@ func (h *HTTPAPI) Send(msg *Message) {
 	log.Warnf("http api send msg[%+v] err: %s", msg, string(data))
 }
 
+var (
+	noticerPollInterval = time.Second
+	nodeMonitorInterval = time.Second
+)
+
 func StartNoticer(n Noticer) {
 	go n.Serve()
 	go monitorNodes(n)
+	consumeNotices(n)
+}
 
+func consumeNotices(n Noticer) {
 	coord := DefaultCoordinator()
 	if coord == nil {
 		log.Warnf("start noticer err: %s", ErrNotInitialized.Error())
 		return
 	}
-	rch, err := coord.WatchNotices(context.Background())
-	if err != nil {
-		log.Warnf("watch notices err: %s", err.Error())
-		return
-	}
-	for msg := range rch {
-		if msg == nil {
+	cursor := latestInstructionCursor(coord)
+	ticker := time.NewTicker(noticerPollInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		list, err := coord.PollInstructions(context.Background(), cursor, 200)
+		if err != nil {
+			log.Warnf("poll notices err: %s", err.Error())
 			continue
 		}
-		if mailCfg := conf.Get().Mail; mailCfg != nil && len(mailCfg.To) > 0 {
-			msg.To = append(msg.To, mailCfg.To...)
+		for _, ins := range list {
+			cursor = ins.ID
+			if ins.Kind != InstructionNotice {
+				continue
+			}
+			msg := new(Message)
+			if err := json.Unmarshal([]byte(ins.Payload), msg); err != nil {
+				log.Warnf("msg[%s] umarshal err: %s", ins.Payload, err.Error())
+				continue
+			}
+			if mailCfg := conf.Get().Mail; mailCfg != nil && len(mailCfg.To) > 0 {
+				msg.To = append(msg.To, mailCfg.To...)
+			}
+			n.Send(msg)
 		}
-		n.Send(msg)
+	}
+}
+
+func latestInstructionCursor(coord Coordinator) int64 {
+	for {
+		id, err := coord.LatestInstructionID(context.Background())
+		if err == nil {
+			return id
+		}
+		log.Warnf("get instruction cursor err: %s", err.Error())
+		time.Sleep(time.Second)
 	}
 }
 
 func monitorNodes(n Noticer) {
-	rch, err := WatchNode(context.Background())
-	if err != nil {
-		log.Errorf("watch node err: %s", err.Error())
-		return
-	}
-
-	for ev := range rch {
-		if ev.Type != EventDelete {
-			continue
-		}
-		id := ev.ID
-		log.Errorf("cronnode DELETE event detected, node UUID: %s", id)
-
-		node, err := GetNodesByID(id)
+	ticker := time.NewTicker(nodeMonitorInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		nodes, err := GetNodes()
 		if err != nil {
-			log.Warnf("failed to fetch node[%s] from node store: %s", id, err.Error())
+			log.Warnf("list nodes err: %s", err.Error())
 			continue
 		}
-
-		if node.Alived {
-			if claimer, ok := DefaultCoordinator().(NodeOfflineAlertClaimer); ok {
-				claimed, err := claimer.ClaimNodeOffline(context.Background(), id)
-				if err != nil {
-					log.Warnf("claim node[%s] offline alert err: %s", id, err.Error())
-				} else if !claimed {
-					continue
-				}
+		now := time.Now()
+		for _, node := range nodes {
+			if node == nil || !node.Alived || node.ExpireAt.IsZero() || node.ExpireAt.After(now) {
+				continue
 			}
+			claimed, err := markNodeOffline(node.ID, now)
+			if err != nil {
+				log.Warnf("claim node[%s] offline alert err: %s", node.ID, err.Error())
+				continue
+			}
+			if !claimed {
+				continue
+			}
+			log.Errorf("cronnode offline detected, node UUID: %s", node.ID)
 			var to []string
 			if mailCfg := conf.Get().Mail; mailCfg != nil {
 				to = mailCfg.To
 			}
 			n.Send(&Message{
 				Subject: fmt.Sprintf("[Cronsun Warning] Node[%s] break away cluster at %s",
-					node.Hostname, time.Now().Format(time.RFC3339)),
-				Body: fmt.Sprintf("Cronsun Node breaked away cluster, this might happened when node crash or network problems.\nUUID: %s\nHostname: %s\nIP: %s\n", id, node.Hostname, node.IP),
+					node.Hostname, now.Format(time.RFC3339)),
+				Body: fmt.Sprintf("Cronsun Node breaked away cluster, this might happened when node crash or network problems.\nUUID: %s\nHostname: %s\nIP: %s\n", node.ID, node.Hostname, node.IP),
 				To:   to,
 			})
 		}
 	}
+}
+
+func markNodeOffline(id string, now time.Time) (bool, error) {
+	repo := DefaultRepository()
+	if repo == nil || repo.Nodes == nil {
+		return false, ErrNotInitialized
+	}
+	return repo.Nodes.MarkOffline(context.Background(), id, now)
 }

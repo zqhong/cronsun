@@ -6,15 +6,13 @@ import (
 	"time"
 
 	"github.com/shunfei/cronsun/ent/account"
-	"github.com/shunfei/cronsun/ent/change"
+	"github.com/shunfei/cronsun/ent/instruction"
 	"github.com/shunfei/cronsun/ent/job"
 	"github.com/shunfei/cronsun/ent/joblatestlog"
 	"github.com/shunfei/cronsun/ent/joblock"
 	"github.com/shunfei/cronsun/ent/joblog"
 	"github.com/shunfei/cronsun/ent/node"
-	"github.com/shunfei/cronsun/ent/nodealert"
 	"github.com/shunfei/cronsun/ent/nodegroup"
-	"github.com/shunfei/cronsun/ent/nodepresence"
 	"github.com/shunfei/cronsun/ent/proc"
 	"github.com/shunfei/cronsun/ent/schema"
 	"github.com/shunfei/cronsun/ent/session"
@@ -91,38 +89,30 @@ func init() {
 	accountDescCreateTime := accountFields[8].Descriptor()
 	// account.DefaultCreateTime holds the default value on creation for the create_time field.
 	account.DefaultCreateTime = accountDescCreateTime.Default.(func() time.Time)
-	changeFields := schema.Change{}.Fields()
-	_ = changeFields
-	// changeDescTopic is the schema descriptor for topic field.
-	changeDescTopic := changeFields[0].Descriptor()
-	// change.TopicValidator is a validator for the "topic" field. It is called by the builders before save.
-	change.TopicValidator = func() func(string) error {
-		validators := changeDescTopic.Validators
+	instructionFields := schema.Instruction{}.Fields()
+	_ = instructionFields
+	// instructionDescKind is the schema descriptor for kind field.
+	instructionDescKind := instructionFields[0].Descriptor()
+	// instruction.KindValidator is a validator for the "kind" field. It is called by the builders before save.
+	instruction.KindValidator = func() func(string) error {
+		validators := instructionDescKind.Validators
 		fns := [...]func(string) error{
 			validators[0].(func(string) error),
 			validators[1].(func(string) error),
 		}
-		return func(topic string) error {
+		return func(kind string) error {
 			for _, fn := range fns {
-				if err := fn(topic); err != nil {
+				if err := fn(kind); err != nil {
 					return err
 				}
 			}
 			return nil
 		}
 	}()
-	// changeDescEntityKey is the schema descriptor for entity_key field.
-	changeDescEntityKey := changeFields[1].Descriptor()
-	// change.DefaultEntityKey holds the default value on creation for the entity_key field.
-	change.DefaultEntityKey = changeDescEntityKey.Default.(string)
-	// changeDescEventType is the schema descriptor for event_type field.
-	changeDescEventType := changeFields[2].Descriptor()
-	// change.DefaultEventType holds the default value on creation for the event_type field.
-	change.DefaultEventType = changeDescEventType.Default.(int)
-	// changeDescCreatedAt is the schema descriptor for created_at field.
-	changeDescCreatedAt := changeFields[4].Descriptor()
-	// change.DefaultCreatedAt holds the default value on creation for the created_at field.
-	change.DefaultCreatedAt = changeDescCreatedAt.Default.(func() time.Time)
+	// instructionDescCreatedAt is the schema descriptor for created_at field.
+	instructionDescCreatedAt := instructionFields[2].Descriptor()
+	// instruction.DefaultCreatedAt holds the default value on creation for the created_at field.
+	instruction.DefaultCreatedAt = instructionDescCreatedAt.Default.(func() time.Time)
 	jobFields := schema.Job{}.Fields()
 	_ = jobFields
 	// jobDescJobGroup is the schema descriptor for job_group field.
@@ -432,39 +422,15 @@ func init() {
 	// node.DefaultAlived holds the default value on creation for the alived field.
 	node.DefaultAlived = nodeDescAlived.Default.(bool)
 	// nodeDescCreatedAt is the schema descriptor for created_at field.
-	nodeDescCreatedAt := nodeFields[8].Descriptor()
+	nodeDescCreatedAt := nodeFields[9].Descriptor()
 	// node.DefaultCreatedAt holds the default value on creation for the created_at field.
 	node.DefaultCreatedAt = nodeDescCreatedAt.Default.(func() time.Time)
 	// nodeDescUpdatedAt is the schema descriptor for updated_at field.
-	nodeDescUpdatedAt := nodeFields[9].Descriptor()
+	nodeDescUpdatedAt := nodeFields[10].Descriptor()
 	// node.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	node.DefaultUpdatedAt = nodeDescUpdatedAt.Default.(func() time.Time)
 	// node.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	node.UpdateDefaultUpdatedAt = nodeDescUpdatedAt.UpdateDefault.(func() time.Time)
-	nodealertFields := schema.NodeAlert{}.Fields()
-	_ = nodealertFields
-	// nodealertDescNodeID is the schema descriptor for node_id field.
-	nodealertDescNodeID := nodealertFields[0].Descriptor()
-	// nodealert.NodeIDValidator is a validator for the "node_id" field. It is called by the builders before save.
-	nodealert.NodeIDValidator = func() func(string) error {
-		validators := nodealertDescNodeID.Validators
-		fns := [...]func(string) error{
-			validators[0].(func(string) error),
-			validators[1].(func(string) error),
-		}
-		return func(node_id string) error {
-			for _, fn := range fns {
-				if err := fn(node_id); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}()
-	// nodealertDescCreatedAt is the schema descriptor for created_at field.
-	nodealertDescCreatedAt := nodealertFields[1].Descriptor()
-	// nodealert.DefaultCreatedAt holds the default value on creation for the created_at field.
-	nodealert.DefaultCreatedAt = nodealertDescCreatedAt.Default.(func() time.Time)
 	nodegroupFields := schema.NodeGroup{}.Fields()
 	_ = nodegroupFields
 	// nodegroupDescGroupID is the schema descriptor for group_id field.
@@ -503,30 +469,6 @@ func init() {
 	nodegroup.DefaultUpdatedAt = nodegroupDescUpdatedAt.Default.(func() time.Time)
 	// nodegroup.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	nodegroup.UpdateDefaultUpdatedAt = nodegroupDescUpdatedAt.UpdateDefault.(func() time.Time)
-	nodepresenceFields := schema.NodePresence{}.Fields()
-	_ = nodepresenceFields
-	// nodepresenceDescNodeID is the schema descriptor for node_id field.
-	nodepresenceDescNodeID := nodepresenceFields[0].Descriptor()
-	// nodepresence.NodeIDValidator is a validator for the "node_id" field. It is called by the builders before save.
-	nodepresence.NodeIDValidator = func() func(string) error {
-		validators := nodepresenceDescNodeID.Validators
-		fns := [...]func(string) error{
-			validators[0].(func(string) error),
-			validators[1].(func(string) error),
-		}
-		return func(node_id string) error {
-			for _, fn := range fns {
-				if err := fn(node_id); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-	}()
-	// nodepresenceDescPid is the schema descriptor for pid field.
-	nodepresenceDescPid := nodepresenceFields[1].Descriptor()
-	// nodepresence.DefaultPid holds the default value on creation for the pid field.
-	nodepresence.DefaultPid = nodepresenceDescPid.Default.(string)
 	procFields := schema.Proc{}.Fields()
 	_ = procFields
 	// procDescNodeID is the schema descriptor for node_id field.

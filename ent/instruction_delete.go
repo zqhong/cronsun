@@ -8,30 +8,30 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
-	"github.com/shunfei/cronsun/ent/nodepresence"
+	"github.com/shunfei/cronsun/ent/instruction"
 	"github.com/shunfei/cronsun/ent/predicate"
 )
 
-// NodePresenceDelete is the builder for deleting a NodePresence entity.
-type NodePresenceDelete struct {
+// InstructionDelete is the builder for deleting a Instruction entity.
+type InstructionDelete struct {
 	config
 	hooks    []Hook
-	mutation *NodePresenceMutation
+	mutation *InstructionMutation
 }
 
-// Where appends a list predicates to the NodePresenceDelete builder.
-func (_d *NodePresenceDelete) Where(ps ...predicate.NodePresence) *NodePresenceDelete {
+// Where appends a list predicates to the InstructionDelete builder.
+func (_d *InstructionDelete) Where(ps ...predicate.Instruction) *InstructionDelete {
 	_d.mutation.Where(ps...)
 	return _d
 }
 
 // Exec executes the deletion query and returns how many vertices were deleted.
-func (_d *NodePresenceDelete) Exec(ctx context.Context) (int, error) {
+func (_d *InstructionDelete) Exec(ctx context.Context) (int, error) {
 	return withHooks(ctx, _d.sqlExec, _d.mutation, _d.hooks)
 }
 
 // ExecX is like Exec, but panics if an error occurs.
-func (_d *NodePresenceDelete) ExecX(ctx context.Context) int {
+func (_d *InstructionDelete) ExecX(ctx context.Context) int {
 	n, err := _d.Exec(ctx)
 	if err != nil {
 		panic(err)
@@ -39,8 +39,8 @@ func (_d *NodePresenceDelete) ExecX(ctx context.Context) int {
 	return n
 }
 
-func (_d *NodePresenceDelete) sqlExec(ctx context.Context) (int, error) {
-	_spec := sqlgraph.NewDeleteSpec(nodepresence.Table, sqlgraph.NewFieldSpec(nodepresence.FieldID, field.TypeInt))
+func (_d *InstructionDelete) sqlExec(ctx context.Context) (int, error) {
+	_spec := sqlgraph.NewDeleteSpec(instruction.Table, sqlgraph.NewFieldSpec(instruction.FieldID, field.TypeInt))
 	if ps := _d.mutation.predicates; len(ps) > 0 {
 		_spec.Predicate = func(selector *sql.Selector) {
 			for i := range ps {
@@ -56,32 +56,32 @@ func (_d *NodePresenceDelete) sqlExec(ctx context.Context) (int, error) {
 	return affected, err
 }
 
-// NodePresenceDeleteOne is the builder for deleting a single NodePresence entity.
-type NodePresenceDeleteOne struct {
-	_d *NodePresenceDelete
+// InstructionDeleteOne is the builder for deleting a single Instruction entity.
+type InstructionDeleteOne struct {
+	_d *InstructionDelete
 }
 
-// Where appends a list predicates to the NodePresenceDelete builder.
-func (_d *NodePresenceDeleteOne) Where(ps ...predicate.NodePresence) *NodePresenceDeleteOne {
+// Where appends a list predicates to the InstructionDelete builder.
+func (_d *InstructionDeleteOne) Where(ps ...predicate.Instruction) *InstructionDeleteOne {
 	_d._d.mutation.Where(ps...)
 	return _d
 }
 
 // Exec executes the deletion query.
-func (_d *NodePresenceDeleteOne) Exec(ctx context.Context) error {
+func (_d *InstructionDeleteOne) Exec(ctx context.Context) error {
 	n, err := _d._d.Exec(ctx)
 	switch {
 	case err != nil:
 		return err
 	case n == 0:
-		return &NotFoundError{nodepresence.Label}
+		return &NotFoundError{instruction.Label}
 	default:
 		return nil
 	}
 }
 
 // ExecX is like Exec, but panics if an error occurs.
-func (_d *NodePresenceDeleteOne) ExecX(ctx context.Context) {
+func (_d *InstructionDeleteOne) ExecX(ctx context.Context) {
 	if err := _d.Exec(ctx); err != nil {
 		panic(err)
 	}

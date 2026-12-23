@@ -9,8 +9,8 @@ import (
 // Account is the predicate function for account builders.
 type Account func(*sql.Selector)
 
-// Change is the predicate function for change builders.
-type Change func(*sql.Selector)
+// Instruction is the predicate function for instruction builders.
+type Instruction func(*sql.Selector)
 
 // Job is the predicate function for job builders.
 type Job func(*sql.Selector)
@@ -27,14 +27,8 @@ type JobLog func(*sql.Selector)
 // Node is the predicate function for node builders.
 type Node func(*sql.Selector)
 
-// NodeAlert is the predicate function for nodealert builders.
-type NodeAlert func(*sql.Selector)
-
 // NodeGroup is the predicate function for nodegroup builders.
 type NodeGroup func(*sql.Selector)
-
-// NodePresence is the predicate function for nodepresence builders.
-type NodePresence func(*sql.Selector)
 
 // Proc is the predicate function for proc builders.
 type Proc func(*sql.Selector)

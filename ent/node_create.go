@@ -124,6 +124,20 @@ func (_c *NodeCreate) SetNillableAlived(v *bool) *NodeCreate {
 	return _c
 }
 
+// SetExpireAt sets the "expire_at" field.
+func (_c *NodeCreate) SetExpireAt(v time.Time) *NodeCreate {
+	_c.mutation.SetExpireAt(v)
+	return _c
+}
+
+// SetNillableExpireAt sets the "expire_at" field if the given value is not nil.
+func (_c *NodeCreate) SetNillableExpireAt(v *time.Time) *NodeCreate {
+	if v != nil {
+		_c.SetExpireAt(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *NodeCreate) SetCreatedAt(v time.Time) *NodeCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -315,6 +329,10 @@ func (_c *NodeCreate) createSpec() (*Node, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Alived(); ok {
 		_spec.SetField(node.FieldAlived, field.TypeBool, value)
 		_node.Alived = value
+	}
+	if value, ok := _c.mutation.ExpireAt(); ok {
+		_spec.SetField(node.FieldExpireAt, field.TypeTime, value)
+		_node.ExpireAt = &value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(node.FieldCreatedAt, field.TypeTime, value)

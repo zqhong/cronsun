@@ -21,16 +21,16 @@ func (f AccountFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, err
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.AccountMutation", m)
 }
 
-// The ChangeFunc type is an adapter to allow the use of ordinary
-// function as Change mutator.
-type ChangeFunc func(context.Context, *ent.ChangeMutation) (ent.Value, error)
+// The InstructionFunc type is an adapter to allow the use of ordinary
+// function as Instruction mutator.
+type InstructionFunc func(context.Context, *ent.InstructionMutation) (ent.Value, error)
 
 // Mutate calls f(ctx, m).
-func (f ChangeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
-	if mv, ok := m.(*ent.ChangeMutation); ok {
+func (f InstructionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.InstructionMutation); ok {
 		return f(ctx, mv)
 	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ChangeMutation", m)
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.InstructionMutation", m)
 }
 
 // The JobFunc type is an adapter to allow the use of ordinary
@@ -93,18 +93,6 @@ func (f NodeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error)
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.NodeMutation", m)
 }
 
-// The NodeAlertFunc type is an adapter to allow the use of ordinary
-// function as NodeAlert mutator.
-type NodeAlertFunc func(context.Context, *ent.NodeAlertMutation) (ent.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f NodeAlertFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
-	if mv, ok := m.(*ent.NodeAlertMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.NodeAlertMutation", m)
-}
-
 // The NodeGroupFunc type is an adapter to allow the use of ordinary
 // function as NodeGroup mutator.
 type NodeGroupFunc func(context.Context, *ent.NodeGroupMutation) (ent.Value, error)
@@ -115,18 +103,6 @@ func (f NodeGroupFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, e
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.NodeGroupMutation", m)
-}
-
-// The NodePresenceFunc type is an adapter to allow the use of ordinary
-// function as NodePresence mutator.
-type NodePresenceFunc func(context.Context, *ent.NodePresenceMutation) (ent.Value, error)
-
-// Mutate calls f(ctx, m).
-func (f NodePresenceFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
-	if mv, ok := m.(*ent.NodePresenceMutation); ok {
-		return f(ctx, mv)
-	}
-	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.NodePresenceMutation", m)
 }
 
 // The ProcFunc type is an adapter to allow the use of ordinary

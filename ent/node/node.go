@@ -29,6 +29,8 @@ const (
 	FieldDownTime = "down_time"
 	// FieldAlived holds the string denoting the alived field in the database.
 	FieldAlived = "alived"
+	// FieldExpireAt holds the string denoting the expire_at field in the database.
+	FieldExpireAt = "expire_at"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -48,6 +50,7 @@ var Columns = []string{
 	FieldUpTime,
 	FieldDownTime,
 	FieldAlived,
+	FieldExpireAt,
 	FieldCreatedAt,
 	FieldUpdatedAt,
 }
@@ -133,6 +136,11 @@ func ByDownTime(opts ...sql.OrderTermOption) OrderOption {
 // ByAlived orders the results by the alived field.
 func ByAlived(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAlived, opts...).ToFunc()
+}
+
+// ByExpireAt orders the results by the expire_at field.
+func ByExpireAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldExpireAt, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

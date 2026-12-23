@@ -2,6 +2,7 @@ package cronsun
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strconv"
 	"syscall"
@@ -15,7 +16,6 @@ const (
 )
 
 // 执行 cron cmd 的进程
-// 注册到 /cronsun/node/<id>
 type Node struct {
 	ID       string `json:"id"`  // machine id
 	PID      string `json:"pid"` // 进程 pid
@@ -29,6 +29,8 @@ type Node struct {
 
 	Alived    bool `json:"alived"`    // 是否可用
 	Connected bool `json:"connected"` // 当 Alived 为 true 时有效，表示心跳是否正常
+	// ExpireAt 为节点心跳过期时间；零值表示未上线。
+	ExpireAt time.Time `json:"-"`
 }
 
 func (n *Node) String() string {
@@ -43,42 +45,41 @@ func defaultNodeStore() (NodeStore, error) {
 	return repo.Nodes, nil
 }
 
-func (n *Node) Put(ctx context.Context, lease Lease) error {
-	coord := DefaultCoordinator()
-	if coord == nil {
-		return ErrNotInitialized
+// Put 将节点元信息与在线过期时间写入节点仓储。
+func (n *Node) Put(ctx context.Context) error {
+	store, err := defaultNodeStore()
+	if err != nil {
+		return err
 	}
-	return coord.PutNodePresence(ctx, n.ID, n.PID, lease)
+	return store.Upsert(ctx, n)
 }
 
+// Del 将节点标记为离线并清除在线过期时间。
 func (n *Node) Del(ctx context.Context) error {
-	coord := DefaultCoordinator()
-	if coord == nil {
-		return ErrNotInitialized
-	}
-	return coord.DeleteNodePresence(ctx, n.ID)
+	n.Alived = false
+	n.ExpireAt = time.Time{}
+	return n.Put(ctx)
 }
 
-// 判断 node 是否已注册，存在且进程存活则返回进程 pid，否则返回 -1。
+// Exist 判断 node 是否已注册且本机进程存活，返回进程 pid 或 -1。
 func (n *Node) Exist() (pid int, err error) {
-	coord := DefaultCoordinator()
-	if coord == nil {
-		return -1, ErrNotInitialized
-	}
-
-	pidStr, exists, err := coord.GetNodePresence(context.Background(), n.ID)
+	store, err := defaultNodeStore()
 	if err != nil {
 		return -1, err
 	}
-	if !exists {
+	node, err := store.Get(context.Background(), n.ID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return -1, nil
+		}
+		return -1, err
+	}
+	if !node.ExpireAt.After(time.Now()) {
 		return -1, nil
 	}
 
-	if pid, err = strconv.Atoi(pidStr); err != nil {
-		if err := coord.DeleteNodePresence(context.Background(), n.ID); err != nil {
-			return -1, err
-		}
-		return -1, nil
+	if pid, err = strconv.Atoi(node.PID); err != nil {
+		return -1, nil //nolint:nilerr // 历史脏 PID 视为未注册
 	}
 
 	p, err := os.FindProcess(pid)
@@ -126,15 +127,6 @@ func ISNodeAlive(id string) (bool, error) {
 	return store.IsAlive(context.Background(), id)
 }
 
-// WatchNode 监听节点在线状态变更。
-func WatchNode(ctx context.Context) (<-chan NodeEvent, error) {
-	coord := DefaultCoordinator()
-	if coord == nil {
-		return nil, ErrNotInitialized
-	}
-	return coord.WatchNode(ctx)
-}
-
 // On 结点实例启动后记录存活信息
 func (n *Node) On() {
 	n.Alived, n.Version, n.UpTime = true, Version, time.Now()
@@ -163,8 +155,5 @@ func (n *Node) Sync() {
 func (n *Node) RmOldInfo() {
 	if store, err := defaultNodeStore(); err == nil {
 		_ = store.Delete(context.Background(), n.IP)
-	}
-	if coord := DefaultCoordinator(); coord != nil {
-		_ = coord.DeleteNodePresence(context.Background(), n.IP)
 	}
 }

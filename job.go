@@ -540,15 +540,6 @@ func GetJobs() (jobs map[string]*Job, err error) {
 	return jobs, nil
 }
 
-// WatchJobs 监听所有任务变更。
-func WatchJobs(ctx context.Context) (<-chan JobEvent, error) {
-	coord := DefaultCoordinator()
-	if coord == nil {
-		return nil, ErrNotInitialized
-	}
-	return coord.WatchJobs(ctx)
-}
-
 // decodeJobValue 仅做反序列化，不校验规则，供存储查询与 Web 列表使用。
 func decodeJobValue(key, value []byte, version int64) (*Job, error) {
 	job := new(Job)

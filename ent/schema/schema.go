@@ -81,6 +81,7 @@ func (Node) Fields() []ent.Field {
 		field.Time("up_time").Optional().Nillable(),
 		field.Time("down_time").Optional().Nillable(),
 		field.Bool("alived").Default(false),
+		field.Time("expire_at").Optional().Nillable(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now),
 	}
@@ -89,6 +90,7 @@ func (Node) Fields() []ent.Field {
 func (Node) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("node_id").Unique(),
+		index.Fields("expire_at"),
 	}
 }
 
@@ -249,26 +251,6 @@ func (JobLock) Indexes() []ent.Index {
 	}
 }
 
-// NodePresence 存储节点在线状态（带过期时间）。
-type NodePresence struct {
-	ent.Schema
-}
-
-func (NodePresence) Fields() []ent.Field {
-	return []ent.Field{
-		field.String("node_id").MaxLen(128).NotEmpty(),
-		field.String("pid").Default(""),
-		field.Time("expire_at").Optional().Nillable(),
-	}
-}
-
-func (NodePresence) Indexes() []ent.Index {
-	return []ent.Index{
-		index.Fields("node_id").Unique(),
-		index.Fields("expire_at"),
-	}
-}
-
 // Proc 存储执行中的任务信息。
 type Proc struct {
 	ent.Schema
@@ -294,42 +276,22 @@ func (Proc) Indexes() []ent.Index {
 	}
 }
 
-// Change 记录所有需要被 Watch 消费的变更事件，自增 ID 充当全局 revision。
-type Change struct {
+// Instruction 存储低频指令与通知（once / csctl / notice），自增 ID 作为轮询游标。
+type Instruction struct {
 	ent.Schema
 }
 
-func (Change) Fields() []ent.Field {
+func (Instruction) Fields() []ent.Field {
 	return []ent.Field{
-		field.String("topic").MaxLen(64).NotEmpty(),
-		field.String("entity_key").Default(""),
-		field.Int("event_type").Default(0),
+		field.String("kind").MaxLen(32).NotEmpty(),
 		field.Text("payload").Optional(),
 		field.Time("created_at").Default(time.Now).Immutable(),
 	}
 }
 
-func (Change) Indexes() []ent.Index {
+func (Instruction) Indexes() []ent.Index {
 	return []ent.Index{
-		index.Fields("topic"),
+		index.Fields("kind"),
 		index.Fields("created_at"),
-	}
-}
-
-// NodeAlert 用于多 Web 实例下节点掉线告警去重。
-type NodeAlert struct {
-	ent.Schema
-}
-
-func (NodeAlert) Fields() []ent.Field {
-	return []ent.Field{
-		field.String("node_id").MaxLen(128).NotEmpty(),
-		field.Time("created_at").Default(time.Now).Immutable(),
-	}
-}
-
-func (NodeAlert) Indexes() []ent.Index {
-	return []ent.Index{
-		index.Fields("node_id").Unique(),
 	}
 }

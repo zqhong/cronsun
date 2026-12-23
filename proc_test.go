@@ -128,115 +128,51 @@ func TestProcessStartStop(t *testing.T) {
 	})
 }
 
-type fakeProcLease struct {
-	mu        sync.Mutex
-	keepAlive int
-	revoked   bool
-}
-
-func (l *fakeProcLease) KeepAlive(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.keepAlive++
-	return nil
-}
-
-func (l *fakeProcLease) Revoke(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.revoked = true
-	return nil
-}
-
 type fakeProcCoordinator struct {
 	Coordinator
-	mu     sync.Mutex
-	leases int
+
+	mu      sync.Mutex
+	puts    []*Process
+	deletes []*Process
 }
 
-func (c *fakeProcCoordinator) GrantLease(ctx context.Context, ttl time.Duration) (Lease, error) {
+func (c *fakeProcCoordinator) PutProc(ctx context.Context, p *Process) error {
 	c.mu.Lock()
-	c.leases++
-	c.mu.Unlock()
-	return &fakeProcLease{}, nil
+	defer c.mu.Unlock()
+	c.puts = append(c.puts, p)
+	return nil
 }
 
-func TestProcLeaseReloadAndExitConcurrent(t *testing.T) {
-	oldTTL := conf.Get().ProcTTL
+func (c *fakeProcCoordinator) DeleteProc(ctx context.Context, p *Process) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.deletes = append(c.deletes, p)
+	return nil
+}
+
+func TestProcessPutAndDelete(t *testing.T) {
+	oldProcReq := conf.Get().ProcReq
+	conf.Get().ProcReq = 0
+	t.Cleanup(func() { conf.Get().ProcReq = oldProcReq })
+
 	oldCoord := DefaultCoordinator()
 	coord := &fakeProcCoordinator{}
 	SetCoordinator(coord)
-	conf.Get().ProcTTL = 3600
-	t.Cleanup(func() {
-		Exit(nil)
-		setLeaseID(nil)
-		conf.Get().ProcTTL = oldTTL
-		SetCoordinator(oldCoord)
-	})
+	t.Cleanup(func() { SetCoordinator(oldCoord) })
 
-	require.NoError(t, StartProc())
-	l := currentLeaseID()
-	require.NotNil(t, l)
-
-	var wg sync.WaitGroup
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		for range 200 {
-			_ = l.get()
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 100 {
-			conf.Get().ProcTTL = 60
-			Reload(nil)
-			conf.Get().ProcTTL = 120
-			Reload(nil)
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 200 {
-			_ = l.get()
-		}
-	}()
-	wg.Wait()
-	require.NotPanics(t, func() {
-		Exit(nil)
-		Exit(nil)
-	})
-}
-
-func TestProcExitThenReloadDoesNotRestartLease(t *testing.T) {
-	oldTTL := conf.Get().ProcTTL
-	oldCoord := DefaultCoordinator()
-	coord := &fakeProcCoordinator{}
-	SetCoordinator(coord)
-	conf.Get().ProcTTL = 3600
-	t.Cleanup(func() {
-		Exit(nil)
-		setLeaseID(nil)
-		conf.Get().ProcTTL = oldTTL
-		SetCoordinator(oldCoord)
-	})
-
-	require.NoError(t, StartProc())
-	Exit(nil)
-	coord.mu.Lock()
-	leasesAfterExit := coord.leases
-	coord.mu.Unlock()
-
-	conf.Get().ProcTTL = 60
-	Reload(nil)
+	p := &Process{ID: "1", JobID: "job1", Group: "g1", NodeID: "node1"}
+	p.Start()
 
 	coord.mu.Lock()
-	got := coord.leases
+	puts := len(coord.puts)
 	coord.mu.Unlock()
-	assert.Equal(t, leasesAfterExit, got)
-	if l := currentLeaseID(); l != nil {
-		assert.Nil(t, l.get())
-	}
+	require.Equal(t, 1, puts)
+
+	p.Stop()
+	coord.mu.Lock()
+	deletes := len(coord.deletes)
+	coord.mu.Unlock()
+	require.Equal(t, 1, deletes)
 }
 
 func TestHeartbeatInterval(t *testing.T) {

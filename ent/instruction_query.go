@@ -11,68 +11,68 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
-	"github.com/shunfei/cronsun/ent/nodepresence"
+	"github.com/shunfei/cronsun/ent/instruction"
 	"github.com/shunfei/cronsun/ent/predicate"
 )
 
-// NodePresenceQuery is the builder for querying NodePresence entities.
-type NodePresenceQuery struct {
+// InstructionQuery is the builder for querying Instruction entities.
+type InstructionQuery struct {
 	config
 	ctx        *QueryContext
-	order      []nodepresence.OrderOption
+	order      []instruction.OrderOption
 	inters     []Interceptor
-	predicates []predicate.NodePresence
+	predicates []predicate.Instruction
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
 }
 
-// Where adds a new predicate for the NodePresenceQuery builder.
-func (_q *NodePresenceQuery) Where(ps ...predicate.NodePresence) *NodePresenceQuery {
+// Where adds a new predicate for the InstructionQuery builder.
+func (_q *InstructionQuery) Where(ps ...predicate.Instruction) *InstructionQuery {
 	_q.predicates = append(_q.predicates, ps...)
 	return _q
 }
 
 // Limit the number of records to be returned by this query.
-func (_q *NodePresenceQuery) Limit(limit int) *NodePresenceQuery {
+func (_q *InstructionQuery) Limit(limit int) *InstructionQuery {
 	_q.ctx.Limit = &limit
 	return _q
 }
 
 // Offset to start from.
-func (_q *NodePresenceQuery) Offset(offset int) *NodePresenceQuery {
+func (_q *InstructionQuery) Offset(offset int) *InstructionQuery {
 	_q.ctx.Offset = &offset
 	return _q
 }
 
 // Unique configures the query builder to filter duplicate records on query.
 // By default, unique is set to true, and can be disabled using this method.
-func (_q *NodePresenceQuery) Unique(unique bool) *NodePresenceQuery {
+func (_q *InstructionQuery) Unique(unique bool) *InstructionQuery {
 	_q.ctx.Unique = &unique
 	return _q
 }
 
 // Order specifies how the records should be ordered.
-func (_q *NodePresenceQuery) Order(o ...nodepresence.OrderOption) *NodePresenceQuery {
+func (_q *InstructionQuery) Order(o ...instruction.OrderOption) *InstructionQuery {
 	_q.order = append(_q.order, o...)
 	return _q
 }
 
-// First returns the first NodePresence entity from the query.
-// Returns a *NotFoundError when no NodePresence was found.
-func (_q *NodePresenceQuery) First(ctx context.Context) (*NodePresence, error) {
+// First returns the first Instruction entity from the query.
+// Returns a *NotFoundError when no Instruction was found.
+func (_q *InstructionQuery) First(ctx context.Context) (*Instruction, error) {
 	nodes, err := _q.Limit(1).All(setContextOp(ctx, _q.ctx, ent.OpQueryFirst))
 	if err != nil {
 		return nil, err
 	}
 	if len(nodes) == 0 {
-		return nil, &NotFoundError{nodepresence.Label}
+		return nil, &NotFoundError{instruction.Label}
 	}
 	return nodes[0], nil
 }
 
 // FirstX is like First, but panics if an error occurs.
-func (_q *NodePresenceQuery) FirstX(ctx context.Context) *NodePresence {
+func (_q *InstructionQuery) FirstX(ctx context.Context) *Instruction {
 	node, err := _q.First(ctx)
 	if err != nil && !IsNotFound(err) {
 		panic(err)
@@ -80,22 +80,22 @@ func (_q *NodePresenceQuery) FirstX(ctx context.Context) *NodePresence {
 	return node
 }
 
-// FirstID returns the first NodePresence ID from the query.
-// Returns a *NotFoundError when no NodePresence ID was found.
-func (_q *NodePresenceQuery) FirstID(ctx context.Context) (id int, err error) {
+// FirstID returns the first Instruction ID from the query.
+// Returns a *NotFoundError when no Instruction ID was found.
+func (_q *InstructionQuery) FirstID(ctx context.Context) (id int, err error) {
 	var ids []int
 	if ids, err = _q.Limit(1).IDs(setContextOp(ctx, _q.ctx, ent.OpQueryFirstID)); err != nil {
 		return
 	}
 	if len(ids) == 0 {
-		err = &NotFoundError{nodepresence.Label}
+		err = &NotFoundError{instruction.Label}
 		return
 	}
 	return ids[0], nil
 }
 
 // FirstIDX is like FirstID, but panics if an error occurs.
-func (_q *NodePresenceQuery) FirstIDX(ctx context.Context) int {
+func (_q *InstructionQuery) FirstIDX(ctx context.Context) int {
 	id, err := _q.FirstID(ctx)
 	if err != nil && !IsNotFound(err) {
 		panic(err)
@@ -103,10 +103,10 @@ func (_q *NodePresenceQuery) FirstIDX(ctx context.Context) int {
 	return id
 }
 
-// Only returns a single NodePresence entity found by the query, ensuring it only returns one.
-// Returns a *NotSingularError when more than one NodePresence entity is found.
-// Returns a *NotFoundError when no NodePresence entities are found.
-func (_q *NodePresenceQuery) Only(ctx context.Context) (*NodePresence, error) {
+// Only returns a single Instruction entity found by the query, ensuring it only returns one.
+// Returns a *NotSingularError when more than one Instruction entity is found.
+// Returns a *NotFoundError when no Instruction entities are found.
+func (_q *InstructionQuery) Only(ctx context.Context) (*Instruction, error) {
 	nodes, err := _q.Limit(2).All(setContextOp(ctx, _q.ctx, ent.OpQueryOnly))
 	if err != nil {
 		return nil, err
@@ -115,14 +115,14 @@ func (_q *NodePresenceQuery) Only(ctx context.Context) (*NodePresence, error) {
 	case 1:
 		return nodes[0], nil
 	case 0:
-		return nil, &NotFoundError{nodepresence.Label}
+		return nil, &NotFoundError{instruction.Label}
 	default:
-		return nil, &NotSingularError{nodepresence.Label}
+		return nil, &NotSingularError{instruction.Label}
 	}
 }
 
 // OnlyX is like Only, but panics if an error occurs.
-func (_q *NodePresenceQuery) OnlyX(ctx context.Context) *NodePresence {
+func (_q *InstructionQuery) OnlyX(ctx context.Context) *Instruction {
 	node, err := _q.Only(ctx)
 	if err != nil {
 		panic(err)
@@ -130,10 +130,10 @@ func (_q *NodePresenceQuery) OnlyX(ctx context.Context) *NodePresence {
 	return node
 }
 
-// OnlyID is like Only, but returns the only NodePresence ID in the query.
-// Returns a *NotSingularError when more than one NodePresence ID is found.
+// OnlyID is like Only, but returns the only Instruction ID in the query.
+// Returns a *NotSingularError when more than one Instruction ID is found.
 // Returns a *NotFoundError when no entities are found.
-func (_q *NodePresenceQuery) OnlyID(ctx context.Context) (id int, err error) {
+func (_q *InstructionQuery) OnlyID(ctx context.Context) (id int, err error) {
 	var ids []int
 	if ids, err = _q.Limit(2).IDs(setContextOp(ctx, _q.ctx, ent.OpQueryOnlyID)); err != nil {
 		return
@@ -142,15 +142,15 @@ func (_q *NodePresenceQuery) OnlyID(ctx context.Context) (id int, err error) {
 	case 1:
 		id = ids[0]
 	case 0:
-		err = &NotFoundError{nodepresence.Label}
+		err = &NotFoundError{instruction.Label}
 	default:
-		err = &NotSingularError{nodepresence.Label}
+		err = &NotSingularError{instruction.Label}
 	}
 	return
 }
 
 // OnlyIDX is like OnlyID, but panics if an error occurs.
-func (_q *NodePresenceQuery) OnlyIDX(ctx context.Context) int {
+func (_q *InstructionQuery) OnlyIDX(ctx context.Context) int {
 	id, err := _q.OnlyID(ctx)
 	if err != nil {
 		panic(err)
@@ -158,18 +158,18 @@ func (_q *NodePresenceQuery) OnlyIDX(ctx context.Context) int {
 	return id
 }
 
-// All executes the query and returns a list of NodePresences.
-func (_q *NodePresenceQuery) All(ctx context.Context) ([]*NodePresence, error) {
+// All executes the query and returns a list of Instructions.
+func (_q *InstructionQuery) All(ctx context.Context) ([]*Instruction, error) {
 	ctx = setContextOp(ctx, _q.ctx, ent.OpQueryAll)
 	if err := _q.prepareQuery(ctx); err != nil {
 		return nil, err
 	}
-	qr := querierAll[[]*NodePresence, *NodePresenceQuery]()
-	return withInterceptors[[]*NodePresence](ctx, _q, qr, _q.inters)
+	qr := querierAll[[]*Instruction, *InstructionQuery]()
+	return withInterceptors[[]*Instruction](ctx, _q, qr, _q.inters)
 }
 
 // AllX is like All, but panics if an error occurs.
-func (_q *NodePresenceQuery) AllX(ctx context.Context) []*NodePresence {
+func (_q *InstructionQuery) AllX(ctx context.Context) []*Instruction {
 	nodes, err := _q.All(ctx)
 	if err != nil {
 		panic(err)
@@ -177,20 +177,20 @@ func (_q *NodePresenceQuery) AllX(ctx context.Context) []*NodePresence {
 	return nodes
 }
 
-// IDs executes the query and returns a list of NodePresence IDs.
-func (_q *NodePresenceQuery) IDs(ctx context.Context) (ids []int, err error) {
+// IDs executes the query and returns a list of Instruction IDs.
+func (_q *InstructionQuery) IDs(ctx context.Context) (ids []int, err error) {
 	if _q.ctx.Unique == nil && _q.path != nil {
 		_q.Unique(true)
 	}
 	ctx = setContextOp(ctx, _q.ctx, ent.OpQueryIDs)
-	if err = _q.Select(nodepresence.FieldID).Scan(ctx, &ids); err != nil {
+	if err = _q.Select(instruction.FieldID).Scan(ctx, &ids); err != nil {
 		return nil, err
 	}
 	return ids, nil
 }
 
 // IDsX is like IDs, but panics if an error occurs.
-func (_q *NodePresenceQuery) IDsX(ctx context.Context) []int {
+func (_q *InstructionQuery) IDsX(ctx context.Context) []int {
 	ids, err := _q.IDs(ctx)
 	if err != nil {
 		panic(err)
@@ -199,16 +199,16 @@ func (_q *NodePresenceQuery) IDsX(ctx context.Context) []int {
 }
 
 // Count returns the count of the given query.
-func (_q *NodePresenceQuery) Count(ctx context.Context) (int, error) {
+func (_q *InstructionQuery) Count(ctx context.Context) (int, error) {
 	ctx = setContextOp(ctx, _q.ctx, ent.OpQueryCount)
 	if err := _q.prepareQuery(ctx); err != nil {
 		return 0, err
 	}
-	return withInterceptors[int](ctx, _q, querierCount[*NodePresenceQuery](), _q.inters)
+	return withInterceptors[int](ctx, _q, querierCount[*InstructionQuery](), _q.inters)
 }
 
 // CountX is like Count, but panics if an error occurs.
-func (_q *NodePresenceQuery) CountX(ctx context.Context) int {
+func (_q *InstructionQuery) CountX(ctx context.Context) int {
 	count, err := _q.Count(ctx)
 	if err != nil {
 		panic(err)
@@ -217,7 +217,7 @@ func (_q *NodePresenceQuery) CountX(ctx context.Context) int {
 }
 
 // Exist returns true if the query has elements in the graph.
-func (_q *NodePresenceQuery) Exist(ctx context.Context) (bool, error) {
+func (_q *InstructionQuery) Exist(ctx context.Context) (bool, error) {
 	ctx = setContextOp(ctx, _q.ctx, ent.OpQueryExist)
 	switch _, err := _q.FirstID(ctx); {
 	case IsNotFound(err):
@@ -230,7 +230,7 @@ func (_q *NodePresenceQuery) Exist(ctx context.Context) (bool, error) {
 }
 
 // ExistX is like Exist, but panics if an error occurs.
-func (_q *NodePresenceQuery) ExistX(ctx context.Context) bool {
+func (_q *InstructionQuery) ExistX(ctx context.Context) bool {
 	exist, err := _q.Exist(ctx)
 	if err != nil {
 		panic(err)
@@ -238,18 +238,18 @@ func (_q *NodePresenceQuery) ExistX(ctx context.Context) bool {
 	return exist
 }
 
-// Clone returns a duplicate of the NodePresenceQuery builder, including all associated steps. It can be
+// Clone returns a duplicate of the InstructionQuery builder, including all associated steps. It can be
 // used to prepare common query builders and use them differently after the clone is made.
-func (_q *NodePresenceQuery) Clone() *NodePresenceQuery {
+func (_q *InstructionQuery) Clone() *InstructionQuery {
 	if _q == nil {
 		return nil
 	}
-	return &NodePresenceQuery{
+	return &InstructionQuery{
 		config:     _q.config,
 		ctx:        _q.ctx.Clone(),
-		order:      append([]nodepresence.OrderOption{}, _q.order...),
+		order:      append([]instruction.OrderOption{}, _q.order...),
 		inters:     append([]Interceptor{}, _q.inters...),
-		predicates: append([]predicate.NodePresence{}, _q.predicates...),
+		predicates: append([]predicate.Instruction{}, _q.predicates...),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
@@ -262,19 +262,19 @@ func (_q *NodePresenceQuery) Clone() *NodePresenceQuery {
 // Example:
 //
 //	var v []struct {
-//		NodeID string `json:"node_id,omitempty"`
+//		Kind string `json:"kind,omitempty"`
 //		Count int `json:"count,omitempty"`
 //	}
 //
-//	client.NodePresence.Query().
-//		GroupBy(nodepresence.FieldNodeID).
+//	client.Instruction.Query().
+//		GroupBy(instruction.FieldKind).
 //		Aggregate(ent.Count()).
 //		Scan(ctx, &v)
-func (_q *NodePresenceQuery) GroupBy(field string, fields ...string) *NodePresenceGroupBy {
+func (_q *InstructionQuery) GroupBy(field string, fields ...string) *InstructionGroupBy {
 	_q.ctx.Fields = append([]string{field}, fields...)
-	grbuild := &NodePresenceGroupBy{build: _q}
+	grbuild := &InstructionGroupBy{build: _q}
 	grbuild.flds = &_q.ctx.Fields
-	grbuild.label = nodepresence.Label
+	grbuild.label = instruction.Label
 	grbuild.scan = grbuild.Scan
 	return grbuild
 }
@@ -285,26 +285,26 @@ func (_q *NodePresenceQuery) GroupBy(field string, fields ...string) *NodePresen
 // Example:
 //
 //	var v []struct {
-//		NodeID string `json:"node_id,omitempty"`
+//		Kind string `json:"kind,omitempty"`
 //	}
 //
-//	client.NodePresence.Query().
-//		Select(nodepresence.FieldNodeID).
+//	client.Instruction.Query().
+//		Select(instruction.FieldKind).
 //		Scan(ctx, &v)
-func (_q *NodePresenceQuery) Select(fields ...string) *NodePresenceSelect {
+func (_q *InstructionQuery) Select(fields ...string) *InstructionSelect {
 	_q.ctx.Fields = append(_q.ctx.Fields, fields...)
-	sbuild := &NodePresenceSelect{NodePresenceQuery: _q}
-	sbuild.label = nodepresence.Label
+	sbuild := &InstructionSelect{InstructionQuery: _q}
+	sbuild.label = instruction.Label
 	sbuild.flds, sbuild.scan = &_q.ctx.Fields, sbuild.Scan
 	return sbuild
 }
 
-// Aggregate returns a NodePresenceSelect configured with the given aggregations.
-func (_q *NodePresenceQuery) Aggregate(fns ...AggregateFunc) *NodePresenceSelect {
+// Aggregate returns a InstructionSelect configured with the given aggregations.
+func (_q *InstructionQuery) Aggregate(fns ...AggregateFunc) *InstructionSelect {
 	return _q.Select().Aggregate(fns...)
 }
 
-func (_q *NodePresenceQuery) prepareQuery(ctx context.Context) error {
+func (_q *InstructionQuery) prepareQuery(ctx context.Context) error {
 	for _, inter := range _q.inters {
 		if inter == nil {
 			return fmt.Errorf("ent: uninitialized interceptor (forgotten import ent/runtime?)")
@@ -316,7 +316,7 @@ func (_q *NodePresenceQuery) prepareQuery(ctx context.Context) error {
 		}
 	}
 	for _, f := range _q.ctx.Fields {
-		if !nodepresence.ValidColumn(f) {
+		if !instruction.ValidColumn(f) {
 			return &ValidationError{Name: f, err: fmt.Errorf("ent: invalid field %q for query", f)}
 		}
 	}
@@ -330,16 +330,16 @@ func (_q *NodePresenceQuery) prepareQuery(ctx context.Context) error {
 	return nil
 }
 
-func (_q *NodePresenceQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*NodePresence, error) {
+func (_q *InstructionQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Instruction, error) {
 	var (
-		nodes = []*NodePresence{}
+		nodes = []*Instruction{}
 		_spec = _q.querySpec()
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
-		return (*NodePresence).scanValues(nil, columns)
+		return (*Instruction).scanValues(nil, columns)
 	}
 	_spec.Assign = func(columns []string, values []any) error {
-		node := &NodePresence{config: _q.config}
+		node := &Instruction{config: _q.config}
 		nodes = append(nodes, node)
 		return node.assignValues(columns, values)
 	}
@@ -355,7 +355,7 @@ func (_q *NodePresenceQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]
 	return nodes, nil
 }
 
-func (_q *NodePresenceQuery) sqlCount(ctx context.Context) (int, error) {
+func (_q *InstructionQuery) sqlCount(ctx context.Context) (int, error) {
 	_spec := _q.querySpec()
 	_spec.Node.Columns = _q.ctx.Fields
 	if len(_q.ctx.Fields) > 0 {
@@ -364,8 +364,8 @@ func (_q *NodePresenceQuery) sqlCount(ctx context.Context) (int, error) {
 	return sqlgraph.CountNodes(ctx, _q.driver, _spec)
 }
 
-func (_q *NodePresenceQuery) querySpec() *sqlgraph.QuerySpec {
-	_spec := sqlgraph.NewQuerySpec(nodepresence.Table, nodepresence.Columns, sqlgraph.NewFieldSpec(nodepresence.FieldID, field.TypeInt))
+func (_q *InstructionQuery) querySpec() *sqlgraph.QuerySpec {
+	_spec := sqlgraph.NewQuerySpec(instruction.Table, instruction.Columns, sqlgraph.NewFieldSpec(instruction.FieldID, field.TypeInt))
 	_spec.From = _q.sql
 	if unique := _q.ctx.Unique; unique != nil {
 		_spec.Unique = *unique
@@ -374,9 +374,9 @@ func (_q *NodePresenceQuery) querySpec() *sqlgraph.QuerySpec {
 	}
 	if fields := _q.ctx.Fields; len(fields) > 0 {
 		_spec.Node.Columns = make([]string, 0, len(fields))
-		_spec.Node.Columns = append(_spec.Node.Columns, nodepresence.FieldID)
+		_spec.Node.Columns = append(_spec.Node.Columns, instruction.FieldID)
 		for i := range fields {
-			if fields[i] != nodepresence.FieldID {
+			if fields[i] != instruction.FieldID {
 				_spec.Node.Columns = append(_spec.Node.Columns, fields[i])
 			}
 		}
@@ -404,12 +404,12 @@ func (_q *NodePresenceQuery) querySpec() *sqlgraph.QuerySpec {
 	return _spec
 }
 
-func (_q *NodePresenceQuery) sqlQuery(ctx context.Context) *sql.Selector {
+func (_q *InstructionQuery) sqlQuery(ctx context.Context) *sql.Selector {
 	builder := sql.Dialect(_q.driver.Dialect())
-	t1 := builder.Table(nodepresence.Table)
+	t1 := builder.Table(instruction.Table)
 	columns := _q.ctx.Fields
 	if len(columns) == 0 {
-		columns = nodepresence.Columns
+		columns = instruction.Columns
 	}
 	selector := builder.Select(t1.Columns(columns...)...).From(t1)
 	if _q.sql != nil {
@@ -436,28 +436,28 @@ func (_q *NodePresenceQuery) sqlQuery(ctx context.Context) *sql.Selector {
 	return selector
 }
 
-// NodePresenceGroupBy is the group-by builder for NodePresence entities.
-type NodePresenceGroupBy struct {
+// InstructionGroupBy is the group-by builder for Instruction entities.
+type InstructionGroupBy struct {
 	selector
-	build *NodePresenceQuery
+	build *InstructionQuery
 }
 
 // Aggregate adds the given aggregation functions to the group-by query.
-func (_g *NodePresenceGroupBy) Aggregate(fns ...AggregateFunc) *NodePresenceGroupBy {
+func (_g *InstructionGroupBy) Aggregate(fns ...AggregateFunc) *InstructionGroupBy {
 	_g.fns = append(_g.fns, fns...)
 	return _g
 }
 
 // Scan applies the selector query and scans the result into the given value.
-func (_g *NodePresenceGroupBy) Scan(ctx context.Context, v any) error {
+func (_g *InstructionGroupBy) Scan(ctx context.Context, v any) error {
 	ctx = setContextOp(ctx, _g.build.ctx, ent.OpQueryGroupBy)
 	if err := _g.build.prepareQuery(ctx); err != nil {
 		return err
 	}
-	return scanWithInterceptors[*NodePresenceQuery, *NodePresenceGroupBy](ctx, _g.build, _g, _g.build.inters, v)
+	return scanWithInterceptors[*InstructionQuery, *InstructionGroupBy](ctx, _g.build, _g, _g.build.inters, v)
 }
 
-func (_g *NodePresenceGroupBy) sqlScan(ctx context.Context, root *NodePresenceQuery, v any) error {
+func (_g *InstructionGroupBy) sqlScan(ctx context.Context, root *InstructionQuery, v any) error {
 	selector := root.sqlQuery(ctx).Select()
 	aggregation := make([]string, 0, len(_g.fns))
 	for _, fn := range _g.fns {
@@ -484,28 +484,28 @@ func (_g *NodePresenceGroupBy) sqlScan(ctx context.Context, root *NodePresenceQu
 	return sql.ScanSlice(rows, v)
 }
 
-// NodePresenceSelect is the builder for selecting fields of NodePresence entities.
-type NodePresenceSelect struct {
-	*NodePresenceQuery
+// InstructionSelect is the builder for selecting fields of Instruction entities.
+type InstructionSelect struct {
+	*InstructionQuery
 	selector
 }
 
 // Aggregate adds the given aggregation functions to the selector query.
-func (_s *NodePresenceSelect) Aggregate(fns ...AggregateFunc) *NodePresenceSelect {
+func (_s *InstructionSelect) Aggregate(fns ...AggregateFunc) *InstructionSelect {
 	_s.fns = append(_s.fns, fns...)
 	return _s
 }
 
 // Scan applies the selector query and scans the result into the given value.
-func (_s *NodePresenceSelect) Scan(ctx context.Context, v any) error {
+func (_s *InstructionSelect) Scan(ctx context.Context, v any) error {
 	ctx = setContextOp(ctx, _s.ctx, ent.OpQuerySelect)
 	if err := _s.prepareQuery(ctx); err != nil {
 		return err
 	}
-	return scanWithInterceptors[*NodePresenceQuery, *NodePresenceSelect](ctx, _s.NodePresenceQuery, _s, _s.inters, v)
+	return scanWithInterceptors[*InstructionQuery, *InstructionSelect](ctx, _s.InstructionQuery, _s, _s.inters, v)
 }
 
-func (_s *NodePresenceSelect) sqlScan(ctx context.Context, root *NodePresenceQuery, v any) error {
+func (_s *InstructionSelect) sqlScan(ctx context.Context, root *InstructionQuery, v any) error {
 	selector := root.sqlQuery(ctx)
 	aggregation := make([]string, 0, len(_s.fns))
 	for _, fn := range _s.fns {

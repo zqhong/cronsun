@@ -14,12 +14,3 @@ func PutOnce(group, jobID, nodeID string) error {
 	}
 	return coord.PutOnce(context.Background(), group, jobID, nodeID)
 }
-
-// WatchOnce 监听马上执行任务的请求。
-func WatchOnce(ctx context.Context) (<-chan OnceEvent, error) {
-	coord := DefaultCoordinator()
-	if coord == nil {
-		return nil, ErrNotInitialized
-	}
-	return coord.WatchOnce(ctx)
-}

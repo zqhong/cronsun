@@ -52,15 +52,6 @@ func GetGroups(nid string) (groups map[string]*Group, err error) {
 	return groups, nil
 }
 
-// WatchGroups 监听节点分组变更。
-func WatchGroups(ctx context.Context) (<-chan GroupEvent, error) {
-	coord := DefaultCoordinator()
-	if coord == nil {
-		return nil, ErrNotInitialized
-	}
-	return coord.WatchGroups(ctx)
-}
-
 func parseGroupValue(key, value []byte, version int64) (*Group, error) {
 	g := new(Group)
 	if err := json.Unmarshal(value, g); err != nil {

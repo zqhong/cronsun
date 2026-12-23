@@ -14,8 +14,8 @@ type Tx struct {
 	config
 	// Account is the client for interacting with the Account builders.
 	Account *AccountClient
-	// Change is the client for interacting with the Change builders.
-	Change *ChangeClient
+	// Instruction is the client for interacting with the Instruction builders.
+	Instruction *InstructionClient
 	// Job is the client for interacting with the Job builders.
 	Job *JobClient
 	// JobLatestLog is the client for interacting with the JobLatestLog builders.
@@ -26,12 +26,8 @@ type Tx struct {
 	JobLog *JobLogClient
 	// Node is the client for interacting with the Node builders.
 	Node *NodeClient
-	// NodeAlert is the client for interacting with the NodeAlert builders.
-	NodeAlert *NodeAlertClient
 	// NodeGroup is the client for interacting with the NodeGroup builders.
 	NodeGroup *NodeGroupClient
-	// NodePresence is the client for interacting with the NodePresence builders.
-	NodePresence *NodePresenceClient
 	// Proc is the client for interacting with the Proc builders.
 	Proc *ProcClient
 	// Session is the client for interacting with the Session builders.
@@ -170,15 +166,13 @@ func (tx *Tx) Client() *Client {
 
 func (tx *Tx) init() {
 	tx.Account = NewAccountClient(tx.config)
-	tx.Change = NewChangeClient(tx.config)
+	tx.Instruction = NewInstructionClient(tx.config)
 	tx.Job = NewJobClient(tx.config)
 	tx.JobLatestLog = NewJobLatestLogClient(tx.config)
 	tx.JobLock = NewJobLockClient(tx.config)
 	tx.JobLog = NewJobLogClient(tx.config)
 	tx.Node = NewNodeClient(tx.config)
-	tx.NodeAlert = NewNodeAlertClient(tx.config)
 	tx.NodeGroup = NewNodeGroupClient(tx.config)
-	tx.NodePresence = NewNodePresenceClient(tx.config)
 	tx.Proc = NewProcClient(tx.config)
 	tx.Session = NewSessionClient(tx.config)
 	tx.Stat = NewStatClient(tx.config)

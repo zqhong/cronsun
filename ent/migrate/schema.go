@@ -39,30 +39,28 @@ var (
 			},
 		},
 	}
-	// ChangesColumns holds the columns for the "changes" table.
-	ChangesColumns = []*schema.Column{
+	// InstructionsColumns holds the columns for the "instructions" table.
+	InstructionsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
-		{Name: "topic", Type: field.TypeString, Size: 64},
-		{Name: "entity_key", Type: field.TypeString, Default: ""},
-		{Name: "event_type", Type: field.TypeInt, Default: 0},
+		{Name: "kind", Type: field.TypeString, Size: 32},
 		{Name: "payload", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "created_at", Type: field.TypeTime},
 	}
-	// ChangesTable holds the schema information for the "changes" table.
-	ChangesTable = &schema.Table{
-		Name:       "changes",
-		Columns:    ChangesColumns,
-		PrimaryKey: []*schema.Column{ChangesColumns[0]},
+	// InstructionsTable holds the schema information for the "instructions" table.
+	InstructionsTable = &schema.Table{
+		Name:       "instructions",
+		Columns:    InstructionsColumns,
+		PrimaryKey: []*schema.Column{InstructionsColumns[0]},
 		Indexes: []*schema.Index{
 			{
-				Name:    "change_topic",
+				Name:    "instruction_kind",
 				Unique:  false,
-				Columns: []*schema.Column{ChangesColumns[1]},
+				Columns: []*schema.Column{InstructionsColumns[1]},
 			},
 			{
-				Name:    "change_created_at",
+				Name:    "instruction_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{ChangesColumns[5]},
+				Columns: []*schema.Column{InstructionsColumns[3]},
 			},
 		},
 	}
@@ -251,6 +249,7 @@ var (
 		{Name: "up_time", Type: field.TypeTime, Nullable: true},
 		{Name: "down_time", Type: field.TypeTime, Nullable: true},
 		{Name: "alived", Type: field.TypeBool, Default: false},
+		{Name: "expire_at", Type: field.TypeTime, Nullable: true},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "updated_at", Type: field.TypeTime},
 	}
@@ -265,24 +264,10 @@ var (
 				Unique:  true,
 				Columns: []*schema.Column{NodesColumns[1]},
 			},
-		},
-	}
-	// NodeAlertsColumns holds the columns for the "node_alerts" table.
-	NodeAlertsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt, Increment: true},
-		{Name: "node_id", Type: field.TypeString, Size: 128},
-		{Name: "created_at", Type: field.TypeTime},
-	}
-	// NodeAlertsTable holds the schema information for the "node_alerts" table.
-	NodeAlertsTable = &schema.Table{
-		Name:       "node_alerts",
-		Columns:    NodeAlertsColumns,
-		PrimaryKey: []*schema.Column{NodeAlertsColumns[0]},
-		Indexes: []*schema.Index{
 			{
-				Name:    "nodealert_node_id",
-				Unique:  true,
-				Columns: []*schema.Column{NodeAlertsColumns[1]},
+				Name:    "node_expire_at",
+				Unique:  false,
+				Columns: []*schema.Column{NodesColumns[9]},
 			},
 		},
 	}
@@ -306,31 +291,6 @@ var (
 				Name:    "nodegroup_group_id",
 				Unique:  true,
 				Columns: []*schema.Column{NodeGroupsColumns[1]},
-			},
-		},
-	}
-	// NodePresencesColumns holds the columns for the "node_presences" table.
-	NodePresencesColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt, Increment: true},
-		{Name: "node_id", Type: field.TypeString, Size: 128},
-		{Name: "pid", Type: field.TypeString, Default: ""},
-		{Name: "expire_at", Type: field.TypeTime, Nullable: true},
-	}
-	// NodePresencesTable holds the schema information for the "node_presences" table.
-	NodePresencesTable = &schema.Table{
-		Name:       "node_presences",
-		Columns:    NodePresencesColumns,
-		PrimaryKey: []*schema.Column{NodePresencesColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "nodepresence_node_id",
-				Unique:  true,
-				Columns: []*schema.Column{NodePresencesColumns[1]},
-			},
-			{
-				Name:    "nodepresence_expire_at",
-				Unique:  false,
-				Columns: []*schema.Column{NodePresencesColumns[3]},
 			},
 		},
 	}
@@ -418,15 +378,13 @@ var (
 	// Tables holds all the tables in the schema.
 	Tables = []*schema.Table{
 		AccountsTable,
-		ChangesTable,
+		InstructionsTable,
 		JobsTable,
 		JobLatestLogsTable,
 		JobLocksTable,
 		JobLogsTable,
 		NodesTable,
-		NodeAlertsTable,
 		NodeGroupsTable,
-		NodePresencesTable,
 		ProcsTable,
 		SessionsTable,
 		StatsTable,

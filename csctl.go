@@ -63,12 +63,3 @@ func PutCsctl(cmd *CsctlCmd) error {
 	}
 	return coord.PutCsctl(context.Background(), cmd)
 }
-
-// WatchCsctl 监听下发给节点的运维命令。
-func WatchCsctl(ctx context.Context) (<-chan CsctlEvent, error) {
-	coord := DefaultCoordinator()
-	if coord == nil {
-		return nil, ErrNotInitialized
-	}
-	return coord.WatchCsctl(ctx)
-}

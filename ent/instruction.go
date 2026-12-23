@@ -9,31 +9,33 @@ import (
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
-	"github.com/shunfei/cronsun/ent/nodealert"
+	"github.com/shunfei/cronsun/ent/instruction"
 )
 
-// NodeAlert is the model entity for the NodeAlert schema.
-type NodeAlert struct {
+// Instruction is the model entity for the Instruction schema.
+type Instruction struct {
 	config `json:"-"`
 	// ID of the ent.
 	ID int `json:"id,omitempty"`
-	// NodeID holds the value of the "node_id" field.
-	NodeID string `json:"node_id,omitempty"`
+	// Kind holds the value of the "kind" field.
+	Kind string `json:"kind,omitempty"`
+	// Payload holds the value of the "payload" field.
+	Payload string `json:"payload,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt    time.Time `json:"created_at,omitempty"`
 	selectValues sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
-func (*NodeAlert) scanValues(columns []string) ([]any, error) {
+func (*Instruction) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case nodealert.FieldID:
+		case instruction.FieldID:
 			values[i] = new(sql.NullInt64)
-		case nodealert.FieldNodeID:
+		case instruction.FieldKind, instruction.FieldPayload:
 			values[i] = new(sql.NullString)
-		case nodealert.FieldCreatedAt:
+		case instruction.FieldCreatedAt:
 			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -43,26 +45,32 @@ func (*NodeAlert) scanValues(columns []string) ([]any, error) {
 }
 
 // assignValues assigns the values that were returned from sql.Rows (after scanning)
-// to the NodeAlert fields.
-func (_m *NodeAlert) assignValues(columns []string, values []any) error {
+// to the Instruction fields.
+func (_m *Instruction) assignValues(columns []string, values []any) error {
 	if m, n := len(values), len(columns); m < n {
 		return fmt.Errorf("mismatch number of scan values: %d != %d", m, n)
 	}
 	for i := range columns {
 		switch columns[i] {
-		case nodealert.FieldID:
+		case instruction.FieldID:
 			value, ok := values[i].(*sql.NullInt64)
 			if !ok {
 				return fmt.Errorf("unexpected type %T for field id", value)
 			}
 			_m.ID = int(value.Int64)
-		case nodealert.FieldNodeID:
+		case instruction.FieldKind:
 			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field node_id", values[i])
+				return fmt.Errorf("unexpected type %T for field kind", values[i])
 			} else if value.Valid {
-				_m.NodeID = value.String
+				_m.Kind = value.String
 			}
-		case nodealert.FieldCreatedAt:
+		case instruction.FieldPayload:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field payload", values[i])
+			} else if value.Valid {
+				_m.Payload = value.String
+			}
+		case instruction.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
 				return fmt.Errorf("unexpected type %T for field created_at", values[i])
 			} else if value.Valid {
@@ -75,37 +83,40 @@ func (_m *NodeAlert) assignValues(columns []string, values []any) error {
 	return nil
 }
 
-// Value returns the ent.Value that was dynamically selected and assigned to the NodeAlert.
+// Value returns the ent.Value that was dynamically selected and assigned to the Instruction.
 // This includes values selected through modifiers, order, etc.
-func (_m *NodeAlert) Value(name string) (ent.Value, error) {
+func (_m *Instruction) Value(name string) (ent.Value, error) {
 	return _m.selectValues.Get(name)
 }
 
-// Update returns a builder for updating this NodeAlert.
-// Note that you need to call NodeAlert.Unwrap() before calling this method if this NodeAlert
+// Update returns a builder for updating this Instruction.
+// Note that you need to call Instruction.Unwrap() before calling this method if this Instruction
 // was returned from a transaction, and the transaction was committed or rolled back.
-func (_m *NodeAlert) Update() *NodeAlertUpdateOne {
-	return NewNodeAlertClient(_m.config).UpdateOne(_m)
+func (_m *Instruction) Update() *InstructionUpdateOne {
+	return NewInstructionClient(_m.config).UpdateOne(_m)
 }
 
-// Unwrap unwraps the NodeAlert entity that was returned from a transaction after it was closed,
+// Unwrap unwraps the Instruction entity that was returned from a transaction after it was closed,
 // so that all future queries will be executed through the driver which created the transaction.
-func (_m *NodeAlert) Unwrap() *NodeAlert {
+func (_m *Instruction) Unwrap() *Instruction {
 	_tx, ok := _m.config.driver.(*txDriver)
 	if !ok {
-		panic("ent: NodeAlert is not a transactional entity")
+		panic("ent: Instruction is not a transactional entity")
 	}
 	_m.config.driver = _tx.drv
 	return _m
 }
 
 // String implements the fmt.Stringer.
-func (_m *NodeAlert) String() string {
+func (_m *Instruction) String() string {
 	var builder strings.Builder
-	builder.WriteString("NodeAlert(")
+	builder.WriteString("Instruction(")
 	builder.WriteString(fmt.Sprintf("id=%v, ", _m.ID))
-	builder.WriteString("node_id=")
-	builder.WriteString(_m.NodeID)
+	builder.WriteString("kind=")
+	builder.WriteString(_m.Kind)
+	builder.WriteString(", ")
+	builder.WriteString("payload=")
+	builder.WriteString(_m.Payload)
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))
@@ -113,5 +124,5 @@ func (_m *NodeAlert) String() string {
 	return builder.String()
 }
 
-// NodeAlerts is a parsable slice of NodeAlert.
-type NodeAlerts []*NodeAlert
+// Instructions is a parsable slice of Instruction.
+type Instructions []*Instruction

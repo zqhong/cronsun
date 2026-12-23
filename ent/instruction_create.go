@@ -10,49 +10,63 @@ import (
 
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
-	"github.com/shunfei/cronsun/ent/nodealert"
+	"github.com/shunfei/cronsun/ent/instruction"
 )
 
-// NodeAlertCreate is the builder for creating a NodeAlert entity.
-type NodeAlertCreate struct {
+// InstructionCreate is the builder for creating a Instruction entity.
+type InstructionCreate struct {
 	config
-	mutation *NodeAlertMutation
+	mutation *InstructionMutation
 	hooks    []Hook
 }
 
-// SetNodeID sets the "node_id" field.
-func (_c *NodeAlertCreate) SetNodeID(v string) *NodeAlertCreate {
-	_c.mutation.SetNodeID(v)
+// SetKind sets the "kind" field.
+func (_c *InstructionCreate) SetKind(v string) *InstructionCreate {
+	_c.mutation.SetKind(v)
+	return _c
+}
+
+// SetPayload sets the "payload" field.
+func (_c *InstructionCreate) SetPayload(v string) *InstructionCreate {
+	_c.mutation.SetPayload(v)
+	return _c
+}
+
+// SetNillablePayload sets the "payload" field if the given value is not nil.
+func (_c *InstructionCreate) SetNillablePayload(v *string) *InstructionCreate {
+	if v != nil {
+		_c.SetPayload(*v)
+	}
 	return _c
 }
 
 // SetCreatedAt sets the "created_at" field.
-func (_c *NodeAlertCreate) SetCreatedAt(v time.Time) *NodeAlertCreate {
+func (_c *InstructionCreate) SetCreatedAt(v time.Time) *InstructionCreate {
 	_c.mutation.SetCreatedAt(v)
 	return _c
 }
 
 // SetNillableCreatedAt sets the "created_at" field if the given value is not nil.
-func (_c *NodeAlertCreate) SetNillableCreatedAt(v *time.Time) *NodeAlertCreate {
+func (_c *InstructionCreate) SetNillableCreatedAt(v *time.Time) *InstructionCreate {
 	if v != nil {
 		_c.SetCreatedAt(*v)
 	}
 	return _c
 }
 
-// Mutation returns the NodeAlertMutation object of the builder.
-func (_c *NodeAlertCreate) Mutation() *NodeAlertMutation {
+// Mutation returns the InstructionMutation object of the builder.
+func (_c *InstructionCreate) Mutation() *InstructionMutation {
 	return _c.mutation
 }
 
-// Save creates the NodeAlert in the database.
-func (_c *NodeAlertCreate) Save(ctx context.Context) (*NodeAlert, error) {
+// Save creates the Instruction in the database.
+func (_c *InstructionCreate) Save(ctx context.Context) (*Instruction, error) {
 	_c.defaults()
 	return withHooks(ctx, _c.sqlSave, _c.mutation, _c.hooks)
 }
 
 // SaveX calls Save and panics if Save returns an error.
-func (_c *NodeAlertCreate) SaveX(ctx context.Context) *NodeAlert {
+func (_c *InstructionCreate) SaveX(ctx context.Context) *Instruction {
 	v, err := _c.Save(ctx)
 	if err != nil {
 		panic(err)
@@ -61,43 +75,43 @@ func (_c *NodeAlertCreate) SaveX(ctx context.Context) *NodeAlert {
 }
 
 // Exec executes the query.
-func (_c *NodeAlertCreate) Exec(ctx context.Context) error {
+func (_c *InstructionCreate) Exec(ctx context.Context) error {
 	_, err := _c.Save(ctx)
 	return err
 }
 
 // ExecX is like Exec, but panics if an error occurs.
-func (_c *NodeAlertCreate) ExecX(ctx context.Context) {
+func (_c *InstructionCreate) ExecX(ctx context.Context) {
 	if err := _c.Exec(ctx); err != nil {
 		panic(err)
 	}
 }
 
 // defaults sets the default values of the builder before save.
-func (_c *NodeAlertCreate) defaults() {
+func (_c *InstructionCreate) defaults() {
 	if _, ok := _c.mutation.CreatedAt(); !ok {
-		v := nodealert.DefaultCreatedAt()
+		v := instruction.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
 	}
 }
 
 // check runs all checks and user-defined validators on the builder.
-func (_c *NodeAlertCreate) check() error {
-	if _, ok := _c.mutation.NodeID(); !ok {
-		return &ValidationError{Name: "node_id", err: errors.New(`ent: missing required field "NodeAlert.node_id"`)}
+func (_c *InstructionCreate) check() error {
+	if _, ok := _c.mutation.Kind(); !ok {
+		return &ValidationError{Name: "kind", err: errors.New(`ent: missing required field "Instruction.kind"`)}
 	}
-	if v, ok := _c.mutation.NodeID(); ok {
-		if err := nodealert.NodeIDValidator(v); err != nil {
-			return &ValidationError{Name: "node_id", err: fmt.Errorf(`ent: validator failed for field "NodeAlert.node_id": %w`, err)}
+	if v, ok := _c.mutation.Kind(); ok {
+		if err := instruction.KindValidator(v); err != nil {
+			return &ValidationError{Name: "kind", err: fmt.Errorf(`ent: validator failed for field "Instruction.kind": %w`, err)}
 		}
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
-		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "NodeAlert.created_at"`)}
+		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "Instruction.created_at"`)}
 	}
 	return nil
 }
 
-func (_c *NodeAlertCreate) sqlSave(ctx context.Context) (*NodeAlert, error) {
+func (_c *InstructionCreate) sqlSave(ctx context.Context) (*Instruction, error) {
 	if err := _c.check(); err != nil {
 		return nil, err
 	}
@@ -115,43 +129,47 @@ func (_c *NodeAlertCreate) sqlSave(ctx context.Context) (*NodeAlert, error) {
 	return _node, nil
 }
 
-func (_c *NodeAlertCreate) createSpec() (*NodeAlert, *sqlgraph.CreateSpec) {
+func (_c *InstructionCreate) createSpec() (*Instruction, *sqlgraph.CreateSpec) {
 	var (
-		_node = &NodeAlert{config: _c.config}
-		_spec = sqlgraph.NewCreateSpec(nodealert.Table, sqlgraph.NewFieldSpec(nodealert.FieldID, field.TypeInt))
+		_node = &Instruction{config: _c.config}
+		_spec = sqlgraph.NewCreateSpec(instruction.Table, sqlgraph.NewFieldSpec(instruction.FieldID, field.TypeInt))
 	)
-	if value, ok := _c.mutation.NodeID(); ok {
-		_spec.SetField(nodealert.FieldNodeID, field.TypeString, value)
-		_node.NodeID = value
+	if value, ok := _c.mutation.Kind(); ok {
+		_spec.SetField(instruction.FieldKind, field.TypeString, value)
+		_node.Kind = value
+	}
+	if value, ok := _c.mutation.Payload(); ok {
+		_spec.SetField(instruction.FieldPayload, field.TypeString, value)
+		_node.Payload = value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
-		_spec.SetField(nodealert.FieldCreatedAt, field.TypeTime, value)
+		_spec.SetField(instruction.FieldCreatedAt, field.TypeTime, value)
 		_node.CreatedAt = value
 	}
 	return _node, _spec
 }
 
-// NodeAlertCreateBulk is the builder for creating many NodeAlert entities in bulk.
-type NodeAlertCreateBulk struct {
+// InstructionCreateBulk is the builder for creating many Instruction entities in bulk.
+type InstructionCreateBulk struct {
 	config
 	err      error
-	builders []*NodeAlertCreate
+	builders []*InstructionCreate
 }
 
-// Save creates the NodeAlert entities in the database.
-func (_c *NodeAlertCreateBulk) Save(ctx context.Context) ([]*NodeAlert, error) {
+// Save creates the Instruction entities in the database.
+func (_c *InstructionCreateBulk) Save(ctx context.Context) ([]*Instruction, error) {
 	if _c.err != nil {
 		return nil, _c.err
 	}
 	specs := make([]*sqlgraph.CreateSpec, len(_c.builders))
-	nodes := make([]*NodeAlert, len(_c.builders))
+	nodes := make([]*Instruction, len(_c.builders))
 	mutators := make([]Mutator, len(_c.builders))
 	for i := range _c.builders {
 		func(i int, root context.Context) {
 			builder := _c.builders[i]
 			builder.defaults()
 			var mut Mutator = MutateFunc(func(ctx context.Context, m Mutation) (Value, error) {
-				mutation, ok := m.(*NodeAlertMutation)
+				mutation, ok := m.(*InstructionMutation)
 				if !ok {
 					return nil, fmt.Errorf("unexpected mutation type %T", m)
 				}
@@ -198,7 +216,7 @@ func (_c *NodeAlertCreateBulk) Save(ctx context.Context) ([]*NodeAlert, error) {
 }
 
 // SaveX is like Save, but panics if an error occurs.
-func (_c *NodeAlertCreateBulk) SaveX(ctx context.Context) []*NodeAlert {
+func (_c *InstructionCreateBulk) SaveX(ctx context.Context) []*Instruction {
 	v, err := _c.Save(ctx)
 	if err != nil {
 		panic(err)
@@ -207,13 +225,13 @@ func (_c *NodeAlertCreateBulk) SaveX(ctx context.Context) []*NodeAlert {
 }
 
 // Exec executes the query.
-func (_c *NodeAlertCreateBulk) Exec(ctx context.Context) error {
+func (_c *InstructionCreateBulk) Exec(ctx context.Context) error {
 	_, err := _c.Save(ctx)
 	return err
 }
 
 // ExecX is like Exec, but panics if an error occurs.
-func (_c *NodeAlertCreateBulk) ExecX(ctx context.Context) {
+func (_c *InstructionCreateBulk) ExecX(ctx context.Context) {
 	if err := _c.Exec(ctx); err != nil {
 		panic(err)
 	}

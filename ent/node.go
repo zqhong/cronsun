@@ -33,6 +33,8 @@ type Node struct {
 	DownTime *time.Time `json:"down_time,omitempty"`
 	// Alived holds the value of the "alived" field.
 	Alived bool `json:"alived,omitempty"`
+	// ExpireAt holds the value of the "expire_at" field.
+	ExpireAt *time.Time `json:"expire_at,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -51,7 +53,7 @@ func (*Node) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullInt64)
 		case node.FieldNodeID, node.FieldPid, node.FieldIP, node.FieldHostname, node.FieldNodeVersion:
 			values[i] = new(sql.NullString)
-		case node.FieldUpTime, node.FieldDownTime, node.FieldCreatedAt, node.FieldUpdatedAt:
+		case node.FieldUpTime, node.FieldDownTime, node.FieldExpireAt, node.FieldCreatedAt, node.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -123,6 +125,13 @@ func (_m *Node) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field alived", values[i])
 			} else if value.Valid {
 				_m.Alived = value.Bool
+			}
+		case node.FieldExpireAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field expire_at", values[i])
+			} else if value.Valid {
+				_m.ExpireAt = new(time.Time)
+				*_m.ExpireAt = value.Time
 			}
 		case node.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -199,6 +208,11 @@ func (_m *Node) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("alived=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Alived))
+	builder.WriteString(", ")
+	if v := _m.ExpireAt; v != nil {
+		builder.WriteString("expire_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

@@ -152,6 +152,26 @@ func (_u *NodeUpdate) SetNillableAlived(v *bool) *NodeUpdate {
 	return _u
 }
 
+// SetExpireAt sets the "expire_at" field.
+func (_u *NodeUpdate) SetExpireAt(v time.Time) *NodeUpdate {
+	_u.mutation.SetExpireAt(v)
+	return _u
+}
+
+// SetNillableExpireAt sets the "expire_at" field if the given value is not nil.
+func (_u *NodeUpdate) SetNillableExpireAt(v *time.Time) *NodeUpdate {
+	if v != nil {
+		_u.SetExpireAt(*v)
+	}
+	return _u
+}
+
+// ClearExpireAt clears the value of the "expire_at" field.
+func (_u *NodeUpdate) ClearExpireAt() *NodeUpdate {
+	_u.mutation.ClearExpireAt()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *NodeUpdate) SetUpdatedAt(v time.Time) *NodeUpdate {
 	_u.mutation.SetUpdatedAt(v)
@@ -260,6 +280,12 @@ func (_u *NodeUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.Alived(); ok {
 		_spec.SetField(node.FieldAlived, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ExpireAt(); ok {
+		_spec.SetField(node.FieldExpireAt, field.TypeTime, value)
+	}
+	if _u.mutation.ExpireAtCleared() {
+		_spec.ClearField(node.FieldExpireAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(node.FieldUpdatedAt, field.TypeTime, value)
@@ -408,6 +434,26 @@ func (_u *NodeUpdateOne) SetNillableAlived(v *bool) *NodeUpdateOne {
 	return _u
 }
 
+// SetExpireAt sets the "expire_at" field.
+func (_u *NodeUpdateOne) SetExpireAt(v time.Time) *NodeUpdateOne {
+	_u.mutation.SetExpireAt(v)
+	return _u
+}
+
+// SetNillableExpireAt sets the "expire_at" field if the given value is not nil.
+func (_u *NodeUpdateOne) SetNillableExpireAt(v *time.Time) *NodeUpdateOne {
+	if v != nil {
+		_u.SetExpireAt(*v)
+	}
+	return _u
+}
+
+// ClearExpireAt clears the value of the "expire_at" field.
+func (_u *NodeUpdateOne) ClearExpireAt() *NodeUpdateOne {
+	_u.mutation.ClearExpireAt()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *NodeUpdateOne) SetUpdatedAt(v time.Time) *NodeUpdateOne {
 	_u.mutation.SetUpdatedAt(v)
@@ -546,6 +592,12 @@ func (_u *NodeUpdateOne) sqlSave(ctx context.Context) (_node *Node, err error) {
 	}
 	if value, ok := _u.mutation.Alived(); ok {
 		_spec.SetField(node.FieldAlived, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ExpireAt(); ok {
+		_spec.SetField(node.FieldExpireAt, field.TypeTime, value)
+	}
+	if _u.mutation.ExpireAtCleared() {
+		_spec.ClearField(node.FieldExpireAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(node.FieldUpdatedAt, field.TypeTime, value)

@@ -2,7 +2,7 @@ package cronsun
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -11,15 +11,13 @@ import (
 
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/ent/joblock"
-	"github.com/shunfei/cronsun/ent/nodepresence"
+	"github.com/shunfei/cronsun/ent/proc"
 )
 
 func newTestSQLStorage(t *testing.T) *SQLStorage {
 	t.Helper()
 	s, err := OpenSQL(&conf.SQLConfig{Driver: "sqlite3", DSN: ":memory:"})
 	require.NoError(t, err)
-	// 测试中缩短轮询间隔，避免等待默认的 500ms 生产周期。
-	s.coord.pollInterval = 50 * time.Millisecond
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	return s
 }
@@ -99,80 +97,6 @@ func TestSQLOpenAndJobStore(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotFound)
 	// 删除不存在的任务不报错
 	require.NoError(t, repo.Jobs.Delete(ctx, "g1", "j1"))
-}
-
-func TestSQLWatchJobsAndGroups(t *testing.T) {
-	s := newTestSQLStorage(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	jobsCh, err := s.Coordinator().WatchJobs(ctx)
-	require.NoError(t, err)
-	groupsCh, err := s.Coordinator().WatchGroups(ctx)
-	require.NoError(t, err)
-
-	job := &Job{ID: "j1", Name: "job1", Group: "g1", Command: "echo", Rules: []*JobRule{{ID: "r1", Timer: "* * * * * *"}}}
-	require.NoError(t, s.Repository().Jobs.Put(ctx, job))
-
-	select {
-	case ev := <-jobsCh:
-		require.Equal(t, EventCreate, ev.Type)
-		require.NotNil(t, ev.Job)
-		assert.Equal(t, "j1", ev.Job.ID)
-		require.NotNil(t, ev.Job.Rules[0].Schedule)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting job create event")
-	}
-
-	job.Name = "job1-mod"
-	require.NoError(t, s.Repository().Jobs.Put(ctx, job))
-	select {
-	case ev := <-jobsCh:
-		require.Equal(t, EventModify, ev.Type)
-		assert.Equal(t, "job1-mod", ev.Job.Name)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting job modify event")
-	}
-
-	require.NoError(t, s.Repository().Jobs.Delete(ctx, "g1", "j1"))
-	select {
-	case ev := <-jobsCh:
-		require.Equal(t, EventDelete, ev.Type)
-		assert.Equal(t, "j1", ev.ID)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting job delete event")
-	}
-
-	g := &Group{ID: "ng1", Name: "group1", NodeIDs: []string{"n1"}}
-	require.NoError(t, s.Repository().Groups.Put(ctx, g))
-	select {
-	case ev := <-groupsCh:
-		require.Equal(t, EventCreate, ev.Type)
-		require.NotNil(t, ev.Group)
-		assert.Equal(t, "ng1", ev.Group.ID)
-		assert.Equal(t, []string{"n1"}, ev.Group.NodeIDs)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting group create event")
-	}
-
-	g.Name = "group1-mod"
-	require.NoError(t, s.Repository().Groups.Put(ctx, g))
-	select {
-	case ev := <-groupsCh:
-		require.Equal(t, EventModify, ev.Type)
-		assert.Equal(t, "group1-mod", ev.Group.Name)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting group modify event")
-	}
-
-	require.NoError(t, s.Repository().Groups.Delete(ctx, "ng1"))
-	select {
-	case ev := <-groupsCh:
-		require.Equal(t, EventDelete, ev.Type)
-		assert.Equal(t, "ng1", ev.ID)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting group delete event")
-	}
 }
 
 func TestSQLJobLogStore(t *testing.T) {
@@ -432,10 +356,11 @@ func TestSQLNodeStore(t *testing.T) {
 	ctx := context.Background()
 	store := s.Repository().Nodes
 	now := time.Now().Truncate(time.Millisecond)
+	expire := now.Add(time.Minute)
 
 	n := &Node{
 		ID: "n1", PID: "123", IP: "10.0.0.1", Hostname: "host1",
-		Version: "v1", UpTime: now, Alived: true,
+		Version: "v1", UpTime: now, Alived: true, ExpireAt: expire,
 	}
 	require.NoError(t, store.Upsert(ctx, n))
 
@@ -447,6 +372,38 @@ func TestSQLNodeStore(t *testing.T) {
 	assert.Equal(t, "v1", got.Version)
 	assert.True(t, got.Alived)
 	assert.Equal(t, now.Unix(), got.UpTime.Unix())
+	assert.Equal(t, expire.Unix(), got.ExpireAt.Unix())
+
+	// Touch 续期并维持在线
+	newExpire := now.Add(2 * time.Minute)
+	touched, err := store.Touch(ctx, "n1", newExpire)
+	require.NoError(t, err)
+	assert.True(t, touched)
+	got, err = store.Get(ctx, "n1")
+	require.NoError(t, err)
+	assert.Equal(t, newExpire.Unix(), got.ExpireAt.Unix())
+
+	// 未过期时 MarkOffline 不应生效
+	claimed, err := store.MarkOffline(ctx, "n1", now)
+	require.NoError(t, err)
+	assert.False(t, claimed)
+
+	// 过期后 MarkOffline 只认领一次，并清空过期时间、置为离线
+	claimed, err = store.MarkOffline(ctx, "n1", newExpire.Add(time.Second))
+	require.NoError(t, err)
+	assert.True(t, claimed)
+	claimed, err = store.MarkOffline(ctx, "n1", newExpire.Add(time.Second))
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	got, err = store.Get(ctx, "n1")
+	require.NoError(t, err)
+	assert.False(t, got.Alived)
+	assert.True(t, got.ExpireAt.IsZero())
+
+	// Upsert 可恢复在线并写回过期时间
+	n.Alived = true
+	n.ExpireAt = now.Add(3 * time.Minute)
+	require.NoError(t, store.Upsert(ctx, n))
 
 	alive, err := store.IsAlive(ctx, "n1")
 	require.NoError(t, err)
@@ -475,218 +432,6 @@ func TestSQLNodeStore(t *testing.T) {
 	assert.ErrorIs(t, store.Delete(ctx, "n1"), ErrNotFound)
 	_, err = store.Get(ctx, "n1")
 	assert.ErrorIs(t, err, ErrNotFound)
-}
-
-func TestSQLOnceCsctlNoticesWatch(t *testing.T) {
-	s := newTestSQLStorage(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	coord := s.Coordinator()
-
-	onceCh, err := coord.WatchOnce(ctx)
-	require.NoError(t, err)
-	require.NoError(t, coord.PutOnce(ctx, "g1", "j1", "n1"))
-	select {
-	case ev := <-onceCh:
-		assert.Equal(t, OnceEvent{Group: "g1", JobID: "j1", NodeID: "n1"}, ev)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting once event")
-	}
-
-	csctlCh, err := coord.WatchCsctl(ctx)
-	require.NoError(t, err)
-	assert.ErrorIs(t, coord.PutCsctl(ctx, &CsctlCmd{}), ErrInvalidNodeCmd)
-	require.NoError(t, coord.PutCsctl(ctx, &CsctlCmd{Cmd: NodeCmdSync, Include: []string{"n1"}}))
-	select {
-	case ev := <-csctlCh:
-		require.NotNil(t, ev.Cmd)
-		assert.Equal(t, NodeCmdSync, ev.Cmd.Cmd)
-		assert.Equal(t, []string{"n1"}, ev.Cmd.Include)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting csctl event")
-	}
-
-	notice1, err := coord.WatchNotices(ctx)
-	require.NoError(t, err)
-	notice2, err := coord.WatchNotices(ctx)
-	require.NoError(t, err)
-	msg := &Message{Subject: "subj", Body: "body", To: []string{"a@b.c"}}
-	require.NoError(t, coord.Notify(ctx, "n1", msg))
-	for _, ch := range []<-chan *Message{notice1, notice2} {
-		select {
-		case got := <-ch:
-			require.NotNil(t, got)
-			assert.Equal(t, "subj", got.Subject)
-			assert.Equal(t, "body", got.Body)
-		case <-time.After(3 * time.Second):
-			t.Fatal("timeout waiting notice")
-		}
-	}
-}
-
-func TestSQLNodePresenceLeaseAndWatch(t *testing.T) {
-	s := newTestSQLStorage(t)
-	s.StartSweeper()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	coord := s.Coordinator()
-
-	nodeCh, err := coord.WatchNode(ctx)
-	require.NoError(t, err)
-
-	lease, err := coord.GrantLease(ctx, time.Second)
-	require.NoError(t, err)
-	require.NoError(t, coord.PutNodePresence(ctx, "n1", "123", lease))
-
-	pid, exists, err := coord.GetNodePresence(ctx, "n1")
-	require.NoError(t, err)
-	assert.True(t, exists)
-	assert.Equal(t, "123", pid)
-
-	ids, err := coord.ListConnectedNodes(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"n1"}, ids)
-
-	select {
-	case ev := <-nodeCh:
-		assert.Equal(t, EventCreate, ev.Type)
-		assert.Equal(t, "n1", ev.ID)
-		assert.Equal(t, "123", ev.PID)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting node create")
-	}
-
-	// KeepAlive 续期后不会过期
-	time.Sleep(400 * time.Millisecond)
-	require.NoError(t, lease.KeepAlive(ctx))
-	time.Sleep(600 * time.Millisecond)
-	_, exists, err = coord.GetNodePresence(ctx, "n1")
-	require.NoError(t, err)
-	assert.True(t, exists, "lease keepalive should extend presence")
-
-	// 停止续期后由巡检清理并产生 delete 事件
-	select {
-	case ev := <-nodeCh:
-		assert.Equal(t, EventDelete, ev.Type)
-		assert.Equal(t, "n1", ev.ID)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting node delete")
-	}
-	_, exists, err = coord.GetNodePresence(ctx, "n1")
-	require.NoError(t, err)
-	assert.False(t, exists)
-
-	// Revoke 主动清理关联数据
-	lease2, err := coord.GrantLease(ctx, time.Minute)
-	require.NoError(t, err)
-	require.NoError(t, coord.PutNodePresence(ctx, "n2", "456", lease2))
-	<-nodeCh // create
-	require.NoError(t, lease2.Revoke(ctx))
-	_, exists, err = coord.GetNodePresence(ctx, "n2")
-	require.NoError(t, err)
-	assert.False(t, exists)
-	select {
-	case ev := <-nodeCh:
-		assert.Equal(t, EventDelete, ev.Type)
-		assert.Equal(t, "n2", ev.ID)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting node delete after revoke")
-	}
-
-	// ClaimNodeOffline 去重，重新注册后重置
-	claimer, ok := coord.(NodeOfflineAlertClaimer)
-	require.True(t, ok)
-	claimed, err := claimer.ClaimNodeOffline(ctx, "n2")
-	require.NoError(t, err)
-	assert.True(t, claimed)
-	claimed, err = claimer.ClaimNodeOffline(ctx, "n2")
-	require.NoError(t, err)
-	assert.False(t, claimed)
-	require.NoError(t, coord.PutNodePresence(ctx, "n2", "456", nil))
-	claimed, err = claimer.ClaimNodeOffline(ctx, "n2")
-	require.NoError(t, err)
-	assert.True(t, claimed)
-	require.NoError(t, coord.DeleteNodePresence(ctx, "n2"))
-}
-
-func TestSQLProcsAndLease(t *testing.T) {
-	s := newTestSQLStorage(t)
-	s.StartSweeper()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	coord := s.Coordinator()
-
-	procCh, err := coord.WatchProcs(ctx, "n1")
-	require.NoError(t, err)
-
-	lease, err := coord.GrantLease(ctx, time.Second)
-	require.NoError(t, err)
-	start := time.Now().Truncate(time.Millisecond)
-	p1 := &Process{ID: "101", JobID: "j1", Group: "g1", NodeID: "n1"}
-	p1.Time = start
-	p2 := &Process{ID: "102", JobID: "j1", Group: "g1", NodeID: "n2"}
-	p2.Time = start
-	require.NoError(t, coord.PutProc(ctx, p1, lease))
-	require.NoError(t, coord.PutProc(ctx, p2, lease))
-
-	got, err := coord.GetProc(ctx, p1)
-	require.NoError(t, err)
-	assert.Equal(t, "101", got.ID)
-	assert.Equal(t, start.Unix(), got.Time.Unix())
-
-	procs, err := coord.ListProcs(ctx, "")
-	require.NoError(t, err)
-	require.Len(t, procs, 2)
-	procs, err = coord.ListProcs(ctx, "n1")
-	require.NoError(t, err)
-	require.Len(t, procs, 1)
-
-	n, err := coord.CountRunning(ctx, "n1", "g1", "j1")
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), n)
-
-	select {
-	case ev := <-procCh:
-		assert.Equal(t, EventCreate, ev.Type)
-		assert.Equal(t, "101", ev.Process.ID)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting proc create")
-	}
-
-	// n2 的 proc 不会投递给 n1 watcher
-	got.Killed = true
-	require.NoError(t, coord.PutProc(ctx, got, nil))
-	select {
-	case ev := <-procCh:
-		assert.Equal(t, EventModify, ev.Type)
-		assert.True(t, ev.Process.Killed)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting proc modify")
-	}
-
-	// 共享 lease 续期
-	time.Sleep(400 * time.Millisecond)
-	require.NoError(t, lease.KeepAlive(ctx))
-	time.Sleep(600 * time.Millisecond)
-	n, err = coord.CountRunning(ctx, "n1", "g1", "j1")
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), n)
-
-	// 过期后清理
-	select {
-	case ev := <-procCh:
-		assert.Equal(t, EventDelete, ev.Type)
-		assert.Equal(t, "101", ev.Process.ID)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting proc delete")
-	}
-	_, err = coord.GetProc(ctx, p1)
-	assert.ErrorIs(t, err, ErrNotFound)
-
-	require.NoError(t, coord.DeleteProc(ctx, p2))
-	procs, err = coord.ListProcs(ctx, "")
-	require.NoError(t, err)
-	assert.Empty(t, procs)
 }
 
 func TestSQLLocks(t *testing.T) {
@@ -767,62 +512,6 @@ func TestSQLConcurrentLock(t *testing.T) {
 	assert.GreaterOrEqual(t, winners, 1)
 }
 
-func TestSQLLeaseKeepAliveDetectsLostPresence(t *testing.T) {
-	s := newTestSQLStorage(t)
-	ctx := context.Background()
-	coord, ok := s.Coordinator().(*sqlCoordinator)
-	require.True(t, ok)
-	lease, err := coord.GrantLease(ctx, time.Minute)
-	require.NoError(t, err)
-	require.NoError(t, coord.PutNodePresence(ctx, "n1", "123", lease))
-
-	sl, ok := lease.(*sqlLease)
-	require.True(t, ok)
-	sl.mu.Lock()
-	before := sl.expireAt
-	sl.mu.Unlock()
-
-	_, err = s.DB().ExecContext(ctx, "DELETE FROM node_presences WHERE node_id = ?", "n1")
-	require.NoError(t, err)
-
-	err = lease.KeepAlive(ctx)
-	require.Error(t, err)
-
-	sl.mu.Lock()
-	assert.Equal(t, before, sl.expireAt)
-	sl.mu.Unlock()
-	managedLease, ok := lease.(*sqlLease)
-	require.True(t, ok)
-	assert.Empty(t, coord.ownedPresenceKeys(managedLease))
-}
-
-func TestSQLLeaseDetachesDeletedAndMissingProcs(t *testing.T) {
-	s := newTestSQLStorage(t)
-	ctx := context.Background()
-	coord, ok := s.Coordinator().(*sqlCoordinator)
-	require.True(t, ok)
-	lease, err := coord.GrantLease(ctx, time.Minute)
-	require.NoError(t, err)
-	managedLease, ok := lease.(*sqlLease)
-	require.True(t, ok)
-
-	p1 := &Process{ID: "101", JobID: "j1", Group: "g1", NodeID: "n1", Time: time.Now()}
-	require.NoError(t, coord.PutProc(ctx, p1, lease))
-	require.Len(t, coord.ownedProcKeys(managedLease), 1)
-
-	require.NoError(t, coord.DeleteProc(ctx, p1))
-	assert.Empty(t, coord.ownedProcKeys(managedLease))
-	require.NoError(t, lease.KeepAlive(ctx))
-
-	// proc 被其他路径删除后，KeepAlive 应忽略而不是让整份 lease 失效
-	p2 := &Process{ID: "102", JobID: "j1", Group: "g1", NodeID: "n1", Time: time.Now()}
-	require.NoError(t, coord.PutProc(ctx, p2, lease))
-	_, err = s.DB().ExecContext(ctx, "DELETE FROM procs WHERE proc_id = ?", "102")
-	require.NoError(t, err)
-	require.NoError(t, lease.KeepAlive(ctx))
-	assert.Empty(t, coord.ownedProcKeys(managedLease))
-}
-
 func TestIsSQLiteMemoryDSN(t *testing.T) {
 	for _, dsn := range []string{
 		":memory:",
@@ -837,32 +526,11 @@ func TestIsSQLiteMemoryDSN(t *testing.T) {
 	}
 }
 
-func TestSQLCleanupOldChanges(t *testing.T) {
-	s := newTestSQLStorage(t)
-	ctx := context.Background()
-
-	_, err := s.backend.client.Change.Create().
-		SetTopic(sqlTopicJobs).
-		SetCreatedAt(time.Now().Add(-2 * time.Hour)).
-		Save(ctx)
-	require.NoError(t, err)
-	_, err = s.backend.client.Change.Create().
-		SetTopic(sqlTopicJobs).
-		SetCreatedAt(time.Now()).
-		Save(ctx)
-	require.NoError(t, err)
-
-	require.NoError(t, s.CleanupChanges(ctx, time.Now().Add(-time.Hour)))
-	count, err := s.backend.client.Change.Query().Count(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, 1, count)
-}
-
 func TestSQLResetKeepsSerializationLocks(t *testing.T) {
 	s := newTestSQLStorage(t)
 	ctx := context.Background()
 
-	for _, key := range []string{"/user/lock", "__cronsun_internal_job_latest_log"} {
+	for _, key := range []string{"/user/lock"} {
 		_, err := s.backend.client.JobLock.Create().
 			SetLockKey(key).
 			SetOwner("user").
@@ -873,14 +541,12 @@ func TestSQLResetKeepsSerializationLocks(t *testing.T) {
 
 	require.NoError(t, s.Reset(ctx))
 
-	exists, err := s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ(sqlSerializeChanges)).Exist(ctx)
+	exists, err := s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ(sqlSerializeInstructions)).Exist(ctx)
 	require.NoError(t, err)
-	assert.True(t, exists, "internal changes lock should survive Reset")
-	for _, key := range []string{"/user/lock", "__cronsun_internal_job_latest_log"} {
-		exists, err := s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ(key)).Exist(ctx)
-		require.NoError(t, err)
-		assert.False(t, exists, "lock %q should be removed by Reset", key)
-	}
+	assert.True(t, exists, "internal instructions lock should survive Reset")
+	exists, err = s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ("/user/lock")).Exist(ctx)
+	require.NoError(t, err)
+	assert.False(t, exists, "user lock should be removed by Reset")
 }
 
 func TestSQLJobStoreMoveSameGroupChecksVersion(t *testing.T) {
@@ -997,106 +663,151 @@ func TestSQLJobLogStoreCleanupRemovesLatestAndOrphans(t *testing.T) {
 	assert.Equal(t, 0, total)
 }
 
-func TestSQLDedupeJobLatestLogs(t *testing.T) {
+func TestSQLInstructions(t *testing.T) {
+	s := newTestSQLStorage(t)
 	ctx := context.Background()
-	db, err := sql.Open("sqlite3", ":memory:")
+	coord := s.Coordinator()
+
+	// 空表游标为 0
+	latest, err := coord.LatestInstructionID(ctx)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	assert.Equal(t, int64(0), latest)
 
-	// 表不存在时应直接返回成功
-	require.NoError(t, dedupeJobLatestLogs(ctx, db))
+	require.NoError(t, coord.PutOnce(ctx, "g1", "j1", "n1"))
+	require.NoError(t, coord.PutCsctl(ctx, &CsctlCmd{Cmd: NodeCmdSync, Include: []string{"n1"}}))
+	require.NoError(t, coord.Notify(ctx, "n1", &Message{Subject: "subj", Body: "body", To: []string{"a@b.c"}}))
+	assert.ErrorIs(t, coord.PutCsctl(ctx, &CsctlCmd{}), ErrInvalidNodeCmd)
 
-	_, err = db.ExecContext(ctx, `CREATE TABLE job_latest_logs (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		node_id TEXT, job_group TEXT, job_id TEXT, log_id TEXT
-	)`)
+	latest, err = coord.LatestInstructionID(ctx)
 	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `INSERT INTO job_latest_logs (node_id, job_group, job_id, log_id) VALUES
-		('n1', 'g1', 'j1', 'old-1'),
-		('n1', 'g1', 'j1', 'old-2'),
-		('n1', 'g1', 'j1', 'keep'),
-		('n2', 'g1', 'j1', 'other-node')`)
+	assert.Equal(t, int64(3), latest)
+
+	list, err := coord.PollInstructions(ctx, 0, 200)
 	require.NoError(t, err)
+	require.Len(t, list, 3)
+	assert.Equal(t, int64(1), list[0].ID)
+	assert.Equal(t, InstructionOnce, list[0].Kind)
+	var once OnceEvent
+	require.NoError(t, json.Unmarshal([]byte(list[0].Payload), &once))
+	assert.Equal(t, OnceEvent{Group: "g1", JobID: "j1", NodeID: "n1"}, once)
 
-	require.NoError(t, dedupeJobLatestLogs(ctx, db))
+	assert.Equal(t, InstructionCsctl, list[1].Kind)
+	var cmd CsctlCmd
+	require.NoError(t, json.Unmarshal([]byte(list[1].Payload), &cmd))
+	assert.Equal(t, NodeCmdSync, cmd.Cmd)
+	assert.Equal(t, []string{"n1"}, cmd.Include)
 
-	var count, keepCount int
-	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM job_latest_logs`).Scan(&count))
-	assert.Equal(t, 2, count)
-	require.NoError(t, db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM job_latest_logs WHERE node_id='n1' AND log_id='keep'`).Scan(&keepCount))
-	assert.Equal(t, 1, keepCount)
+	assert.Equal(t, InstructionNotice, list[2].Kind)
+	var msg Message
+	require.NoError(t, json.Unmarshal([]byte(list[2].Payload), &msg))
+	assert.Equal(t, "subj", msg.Subject)
+	assert.Equal(t, "body", msg.Body)
+
+	// 按游标增量获取
+	rest, err := coord.PollInstructions(ctx, 2, 200)
+	require.NoError(t, err)
+	require.Len(t, rest, 1)
+	assert.Equal(t, int64(3), rest[0].ID)
+
+	// 历史指令清理
+	_, err = s.Client().Instruction.Create().
+		SetKind(InstructionNotice).
+		SetPayload("{}").
+		SetCreatedAt(time.Now().Add(-48 * time.Hour)).
+		Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.CleanupInstructions(ctx, time.Now().Add(-24*time.Hour)))
+	n, err := s.Client().Instruction.Query().Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+}
+
+func TestSQLProcsAndRefresh(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	coord := s.Coordinator()
+	oldTTL := conf.Get().ProcTTL
+	conf.Get().ProcTTL = 60
+	t.Cleanup(func() { conf.Get().ProcTTL = oldTTL })
+
+	start := time.Now().Truncate(time.Millisecond)
+	p1 := &Process{ID: "101", JobID: "j1", Group: "g1", NodeID: "n1"}
+	p1.Time = start
+	p2 := &Process{ID: "102", JobID: "j1", Group: "g1", NodeID: "n2"}
+	p2.Time = start
+	require.NoError(t, coord.PutProc(ctx, p1))
+	require.NoError(t, coord.PutProc(ctx, p2))
+
+	got, err := coord.GetProc(ctx, p1)
+	require.NoError(t, err)
+	assert.Equal(t, "101", got.ID)
+	assert.Equal(t, start.Unix(), got.Time.Unix())
+
+	procs, err := coord.ListProcs(ctx, "")
+	require.NoError(t, err)
+	require.Len(t, procs, 2)
+	procs, err = coord.ListProcs(ctx, "n1")
+	require.NoError(t, err)
+	require.Len(t, procs, 1)
+
+	n, err := coord.CountRunning(ctx, "n1", "g1", "j1")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+
+	// 刷新本节点执行中任务的过期时间
+	record, err := s.Client().Proc.Query().Where(proc.NodeIDEQ("n1")).Only(ctx)
+	require.NoError(t, err)
+	before := record.ExpireAt
+	require.NotNil(t, before)
+	require.NoError(t, coord.RefreshProcs(ctx, "n1"))
+	record, err = s.Client().Proc.Query().Where(proc.NodeIDEQ("n1")).Only(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, record.ExpireAt)
+	assert.False(t, record.ExpireAt.Before(*before))
+
+	// 更新 Killed 标记
+	got.Killed = true
+	require.NoError(t, coord.PutProc(ctx, got))
+	procs, err = coord.ListProcs(ctx, "n1")
+	require.NoError(t, err)
+	require.Len(t, procs, 1)
+	assert.True(t, procs[0].Killed)
+
+	// 过期清理
+	_, err = s.Client().Proc.Update().SetExpireAt(time.Now().Add(-time.Minute)).Save(ctx)
+	require.NoError(t, err)
+	sqlCoord, ok := coord.(*sqlCoordinator)
+	require.True(t, ok)
+	sqlCoord.expireAll(ctx)
+	_, err = coord.GetProc(ctx, p1)
+	assert.ErrorIs(t, err, ErrNotFound)
+
+	require.NoError(t, coord.DeleteProc(ctx, p2))
+	procs, err = coord.ListProcs(ctx, "")
+	require.NoError(t, err)
+	assert.Empty(t, procs)
 }
 
 func TestSQLSweeperRunsOnlyWhenStarted(t *testing.T) {
 	s := newTestSQLStorage(t)
 	ctx := context.Background()
-	now := time.Now()
 
-	_, err := s.Client().NodePresence.Create().
-		SetNodeID("n-expired").
-		SetPid("1").
-		SetExpireAt(now.Add(-time.Minute)).
+	_, err := s.Client().JobLock.Create().
+		SetLockKey("/expired/lock").
+		SetOwner("x").
+		SetExpireAt(time.Now().Add(-time.Minute)).
 		Save(ctx)
 	require.NoError(t, err)
 
 	// OpenSQL 不再自动启动 sweeper，node 进程不承担全局清理。
 	time.Sleep(300 * time.Millisecond)
-	exists, err := s.Client().NodePresence.Query().Where(nodepresence.NodeIDEQ("n-expired")).Exist(ctx)
+	exists, err := s.Client().JobLock.Query().Where(joblock.LockKeyEQ("/expired/lock")).Exist(ctx)
 	require.NoError(t, err)
 	assert.True(t, exists, "sweeper should not run before StartSweeper")
 
 	s.StartSweeper()
 	require.Eventually(t, func() bool {
-		exists, err := s.Client().NodePresence.Query().Where(nodepresence.NodeIDEQ("n-expired")).Exist(ctx)
+		exists, err := s.Client().JobLock.Query().Where(joblock.LockKeyEQ("/expired/lock")).Exist(ctx)
 		return err == nil && !exists
 	}, 6*time.Second, 50*time.Millisecond)
-}
-
-func TestSQLExpirePresenceDetachesOwner(t *testing.T) {
-	s := newTestSQLStorage(t)
-	ctx := context.Background()
-	coord, ok := s.Coordinator().(*sqlCoordinator)
-	require.True(t, ok)
-	lease, err := coord.GrantLease(ctx, time.Minute)
-	require.NoError(t, err)
-	require.NoError(t, coord.PutNodePresence(ctx, "n-old", "123", lease))
-
-	_, err = s.DB().ExecContext(ctx, "UPDATE node_presences SET expire_at = ? WHERE node_id = ?",
-		time.Now().Add(-time.Minute), "n-old")
-	require.NoError(t, err)
-
-	coord.expireAll(ctx)
-
-	managed, ok := lease.(*sqlLease)
-	require.True(t, ok)
-	assert.Empty(t, coord.ownedPresenceKeys(managed))
-}
-
-func TestSQLWatchStartsFromCurrentRevision(t *testing.T) {
-	s := newTestSQLStorage(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	job := &Job{ID: "j1", Name: "before", Group: "g1", Command: "echo", Rules: []*JobRule{{ID: "r1", Timer: "* * * * * *"}}}
-	require.NoError(t, s.Repository().Jobs.Put(ctx, job))
-
-	ch, err := s.Coordinator().WatchJobs(ctx)
-	require.NoError(t, err)
-
-	select {
-	case ev := <-ch:
-		t.Fatalf("unexpected historical event: %+v", ev)
-	case <-time.After(200 * time.Millisecond):
-	}
-
-	job.Name = "after"
-	require.NoError(t, s.Repository().Jobs.Put(ctx, job))
-	select {
-	case ev := <-ch:
-		require.NotNil(t, ev.Job)
-		assert.Equal(t, "after", ev.Job.Name)
-	case <-time.After(3 * time.Second):
-		t.Fatal("timeout waiting job modify event")
-	}
 }

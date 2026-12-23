@@ -73,7 +73,6 @@ func (s *sqlJobStore) Put(ctx context.Context, jb *Job) error {
 
 		existing, err := tx.Job.Query().Where(job.JobGroupEQ(jb.Group), job.JobIDEQ(jb.ID)).Only(ctx)
 		var saved *ent.Job
-		typ := EventCreate
 		switch {
 		case ent.IsNotFound(err):
 			saved, err = tx.Job.Create().
@@ -98,7 +97,6 @@ func (s *sqlJobStore) Put(ctx context.Context, jb *Job) error {
 		case err != nil:
 			return err
 		default:
-			typ = EventModify
 			saved, err = tx.Job.UpdateOneID(existing.ID).
 				SetName(jb.Name).
 				SetCommand(jb.Command).
@@ -118,11 +116,6 @@ func (s *sqlJobStore) Put(ctx context.Context, jb *Job) error {
 				Save(ctx)
 		}
 		if err != nil {
-			return err
-		}
-		cp := *jb
-		cp.Version = saved.Version
-		if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, typ, &cp); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -168,9 +161,6 @@ func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, versio
 		Exec(ctx); err != nil {
 		return err
 	}
-	if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, EventDelete, nil); err != nil {
-		return err
-	}
 	saved, err := tx.Job.Create().
 		SetJobGroup(jb.Group).
 		SetJobID(jb.ID).
@@ -191,11 +181,6 @@ func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, versio
 		SetVersion(1).
 		Save(ctx)
 	if err != nil {
-		return err
-	}
-	cp := *jb
-	cp.Version = saved.Version
-	if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, EventCreate, &cp); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -243,11 +228,6 @@ func (s *sqlJobStore) Update(ctx context.Context, jb *Job, version int64) error 
 	if n == 0 {
 		return ErrValueMayChanged
 	}
-	cp := *jb
-	cp.Version = version + 1
-	if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, EventModify, &cp); err != nil {
-		return err
-	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -270,9 +250,6 @@ func (s *sqlJobStore) Delete(ctx context.Context, group, id string) error {
 		if _, err := tx.JobLatestLog.Delete().
 			Where(joblatestlog.JobGroupEQ(group), joblatestlog.JobIDEQ(id)).
 			Exec(ctx); err != nil {
-			return err
-		}
-		if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, id, EventDelete, nil); err != nil {
 			return err
 		}
 	}
@@ -350,7 +327,6 @@ func (s *sqlGroupStore) Put(ctx context.Context, g *Group) error {
 
 		existing, err := tx.NodeGroup.Query().Where(nodegroup.GroupIDEQ(g.ID)).Only(ctx)
 		var saved *ent.NodeGroup
-		typ := EventCreate
 		switch {
 		case ent.IsNotFound(err):
 			saved, err = tx.NodeGroup.Create().
@@ -362,7 +338,6 @@ func (s *sqlGroupStore) Put(ctx context.Context, g *Group) error {
 		case err != nil:
 			return err
 		default:
-			typ = EventModify
 			saved, err = tx.NodeGroup.UpdateOneID(existing.ID).
 				SetName(g.Name).
 				SetNodeIds(nodeIDs).
@@ -370,11 +345,6 @@ func (s *sqlGroupStore) Put(ctx context.Context, g *Group) error {
 				Save(ctx)
 		}
 		if err != nil {
-			return err
-		}
-		cp := *g
-		cp.Version = saved.Version
-		if err := s.backend.appendChange(ctx, tx, sqlTopicGroups, g.ID, typ, &cp); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -411,11 +381,6 @@ func (s *sqlGroupStore) Update(ctx context.Context, g *Group, version int64) err
 	if n == 0 {
 		return ErrValueMayChanged
 	}
-	cp := *g
-	cp.Version = version + 1
-	if err := s.backend.appendChange(ctx, tx, sqlTopicGroups, g.ID, EventModify, &cp); err != nil {
-		return err
-	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -430,14 +395,8 @@ func (s *sqlGroupStore) Delete(ctx context.Context, id string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	n, err := tx.NodeGroup.Delete().Where(nodegroup.GroupIDEQ(id)).Exec(ctx)
-	if err != nil {
+	if _, err := tx.NodeGroup.Delete().Where(nodegroup.GroupIDEQ(id)).Exec(ctx); err != nil {
 		return err
-	}
-	if n > 0 {
-		if err := s.backend.appendChange(ctx, tx, sqlTopicGroups, id, EventDelete, nil); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
@@ -495,6 +454,7 @@ func (s *sqlNodeStore) Upsert(ctx context.Context, n *Node) error {
 				SetNillableUpTime(timePtrIfNotZero(n.UpTime)).
 				SetNillableDownTime(timePtrIfNotZero(n.DownTime)).
 				SetAlived(n.Alived).
+				SetNillableExpireAt(timePtrIfNotZero(n.ExpireAt)).
 				Save(ctx)
 		case err != nil:
 			return err
@@ -514,6 +474,11 @@ func (s *sqlNodeStore) Upsert(ctx context.Context, n *Node) error {
 				update.SetDownTime(*down)
 			} else {
 				update.ClearDownTime()
+			}
+			if exp := timePtrIfNotZero(n.ExpireAt); exp != nil {
+				update.SetExpireAt(*exp)
+			} else {
+				update.ClearExpireAt()
 			}
 			_, err = update.Save(ctx)
 		}
@@ -536,7 +501,40 @@ func (s *sqlNodeStore) Delete(ctx context.Context, id string) error {
 }
 
 func (s *sqlNodeStore) IsAlive(ctx context.Context, id string) (bool, error) {
-	n, err := s.backend.client.Node.Query().Where(node.NodeIDEQ(id), node.AlivedEQ(true)).Count(ctx)
+	n, err := s.backend.client.Node.Query().Where(
+		node.NodeIDEQ(id),
+		node.AlivedEQ(true),
+		node.Or(node.ExpireAtIsNil(), node.ExpireAtGT(time.Now())),
+	).Count(ctx)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *sqlNodeStore) Touch(ctx context.Context, id string, expireAt time.Time) (bool, error) {
+	n, err := s.backend.client.Node.Update().
+		Where(node.NodeIDEQ(id)).
+		SetExpireAt(expireAt).
+		SetAlived(true).
+		Save(ctx)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *sqlNodeStore) MarkOffline(ctx context.Context, id string, now time.Time) (bool, error) {
+	n, err := s.backend.client.Node.Update().
+		Where(
+			node.NodeIDEQ(id),
+			node.AlivedEQ(true),
+			node.ExpireAtNotNil(),
+			node.ExpireAtLTE(now),
+		).
+		SetAlived(false).
+		ClearExpireAt().
+		Save(ctx)
 	if err != nil {
 		return false, err
 	}

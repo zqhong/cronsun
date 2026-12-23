@@ -17,369 +17,375 @@ import (
 	"github.com/shunfei/cronsun/conf"
 )
 
-type testLease struct {
-	mu        sync.Mutex
-	revoked   bool
-	keepAlive int
-}
-
-func (l *testLease) KeepAlive(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.keepAlive++
-	return nil
-}
-
-func (l *testLease) Revoke(ctx context.Context) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.revoked = true
-	return nil
-}
-
-func (l *testLease) keepAliveCount() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.keepAlive
-}
-
 type nodeTestCoordinator struct {
 	cronsun.Coordinator
 
-	jobsCh   chan cronsun.JobEvent
-	groupsCh chan cronsun.GroupEvent
-	csctlCh  chan cronsun.CsctlEvent
-	onceCh   chan cronsun.OnceEvent
-	procsCh  chan cronsun.ProcEvent
-	nodeCh   chan cronsun.NodeEvent
-
-	mu              sync.Mutex
-	leaseTTL        time.Duration
-	lease           *testLease
-	presence        map[string]string
-	putPresence     int
-	deletedPresence []string
+	mu           sync.Mutex
+	latestID     int64
+	instructions []cronsun.Instruction
+	procs        []*cronsun.Process
+	refreshCalls int
 }
 
 func newNodeTestCoordinator() *nodeTestCoordinator {
-	return &nodeTestCoordinator{
-		presence: make(map[string]string),
+	return &nodeTestCoordinator{}
+}
+
+func (c *nodeTestCoordinator) LatestInstructionID(ctx context.Context) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.latestID, nil
+}
+
+func (c *nodeTestCoordinator) PollInstructions(ctx context.Context, afterID int64, limit int) ([]cronsun.Instruction, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]cronsun.Instruction, 0, len(c.instructions))
+	for _, ins := range c.instructions {
+		if ins.ID > afterID {
+			out = append(out, ins)
+		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (c *nodeTestCoordinator) RefreshProcs(ctx context.Context, nodeID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refreshCalls++
+	return nil
+}
+
+func (c *nodeTestCoordinator) ListProcs(ctx context.Context, nodeID string) ([]*cronsun.Process, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]*cronsun.Process, 0, len(c.procs))
+	for _, p := range c.procs {
+		if nodeID == "" || p.NodeID == nodeID {
+			out = append(out, &cronsun.Process{
+				ID:         p.ID,
+				JobID:      p.JobID,
+				Group:      p.Group,
+				NodeID:     p.NodeID,
+				ProcessVal: p.ProcessVal,
+			})
+		}
+	}
+	return out, nil
+}
+
+func (c *nodeTestCoordinator) pushInstruction(ins cronsun.Instruction) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.instructions = append(c.instructions, ins)
+	if ins.ID > c.latestID {
+		c.latestID = ins.ID
 	}
 }
 
-func (c *nodeTestCoordinator) WatchJobs(ctx context.Context) (<-chan cronsun.JobEvent, error) {
-	return c.jobsCh, nil
-}
-
-func (c *nodeTestCoordinator) WatchGroups(ctx context.Context) (<-chan cronsun.GroupEvent, error) {
-	return c.groupsCh, nil
-}
-
-func (c *nodeTestCoordinator) WatchCsctl(ctx context.Context) (<-chan cronsun.CsctlEvent, error) {
-	return c.csctlCh, nil
-}
-
-func (c *nodeTestCoordinator) WatchOnce(ctx context.Context) (<-chan cronsun.OnceEvent, error) {
-	return c.onceCh, nil
-}
-
-func (c *nodeTestCoordinator) WatchProcs(ctx context.Context, nodeID string) (<-chan cronsun.ProcEvent, error) {
-	return c.procsCh, nil
-}
-
-func (c *nodeTestCoordinator) WatchNode(ctx context.Context) (<-chan cronsun.NodeEvent, error) {
-	return c.nodeCh, nil
-}
-
-func (c *nodeTestCoordinator) GrantLease(ctx context.Context, ttl time.Duration) (cronsun.Lease, error) {
+func (c *nodeTestCoordinator) refreshCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.leaseTTL = ttl
-	c.lease = &testLease{}
-	return c.lease, nil
-}
-
-func (c *nodeTestCoordinator) GetNodePresence(ctx context.Context, nodeID string) (string, bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	pid, ok := c.presence[nodeID]
-	return pid, ok, nil
-}
-
-func (c *nodeTestCoordinator) PutNodePresence(ctx context.Context, nodeID, pid string, lease cronsun.Lease) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.presence[nodeID] = pid
-	c.putPresence++
-	return nil
-}
-
-func (c *nodeTestCoordinator) DeleteNodePresence(ctx context.Context, nodeID string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	delete(c.presence, nodeID)
-	c.deletedPresence = append(c.deletedPresence, nodeID)
-	return nil
+	return c.refreshCalls
 }
 
 type testNodeStore struct {
 	cronsun.NodeStore
 
-	mu      sync.Mutex
-	nodes   []*cronsun.Node
-	deleted []string
+	mu         sync.Mutex
+	nodes      []*cronsun.Node
+	byID       map[string]*cronsun.Node
+	deleted    []string
+	touchCalls int
+}
+
+func (s *testNodeStore) initLocked() {
+	if s.byID == nil {
+		s.byID = make(map[string]*cronsun.Node)
+	}
 }
 
 func (s *testNodeStore) Upsert(ctx context.Context, node *cronsun.Node) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.nodes = append(s.nodes, node)
+	s.initLocked()
+	cp := *node
+	s.nodes = append(s.nodes, &cp)
+	stored := cp
+	s.byID[node.ID] = &stored
 	return nil
+}
+
+func (s *testNodeStore) Get(ctx context.Context, id string) (*cronsun.Node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, ok := s.byID[id]
+	if !ok {
+		return nil, cronsun.ErrNotFound
+	}
+	cp := *n
+	return &cp, nil
 }
 
 func (s *testNodeStore) Delete(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deleted = append(s.deleted, id)
+	delete(s.byID, id)
 	return nil
 }
 
-func TestNodeWatchJobsEvents(t *testing.T) {
-	coord := newNodeTestCoordinator()
-	coord.jobsCh = make(chan cronsun.JobEvent, 8)
-	n := newTestNode()
-	n.coord = coord
-
-	rule := mustTestRule(t, "r1", "* * * * * *", nil, []string{"node1"}, nil)
-	job1 := newTestJob("job1", "g1", rule)
-	job2 := newTestJob("job2", "g1", rule)
-
-	coord.jobsCh <- cronsun.JobEvent{Type: cronsun.EventCreate, Job: job1}
-	coord.jobsCh <- cronsun.JobEvent{Type: cronsun.EventCreate, Job: job2}
-
-	updated := newTestJob("job2", "g1", rule)
-	updated.Command = "echo updated"
-	coord.jobsCh <- cronsun.JobEvent{Type: cronsun.EventModify, Job: updated}
-	coord.jobsCh <- cronsun.JobEvent{Type: cronsun.EventDelete, ID: "job1"}
-	close(coord.jobsCh)
-
-	n.watchJobs()
-
-	assert.NotContains(t, n.jobs, "job1")
-	assert.NotContains(t, n.cmds, "job1r1")
-	require.Contains(t, n.jobs, "job2")
-	assert.Equal(t, "echo updated", n.jobs["job2"].Command)
-	require.Contains(t, n.cmds, "job2r1")
-	assert.Equal(t, "echo updated", n.cmds["job2r1"].Command)
+func (s *testNodeStore) IsAlive(ctx context.Context, id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, ok := s.byID[id]
+	return ok && n.Alived, nil
 }
 
-func TestNodeWatchGroupsEvents(t *testing.T) {
-	coord := newNodeTestCoordinator()
-	coord.groupsCh = make(chan cronsun.GroupEvent, 8)
-	n := newTestNode()
-	n.coord = coord
-
-	g1 := &cronsun.Group{ID: "g1", Name: "group1", NodeIDs: []string{"node1"}}
-	g2 := &cronsun.Group{ID: "g2", Name: "group2", NodeIDs: []string{"node2"}}
-
-	coord.groupsCh <- cronsun.GroupEvent{Type: cronsun.EventCreate, Group: g1}
-	coord.groupsCh <- cronsun.GroupEvent{Type: cronsun.EventCreate, Group: g2}
-	coord.groupsCh <- cronsun.GroupEvent{
-		Type:  cronsun.EventModify,
-		Group: &cronsun.Group{ID: "g2", Name: "group2", NodeIDs: []string{"node1", "node2"}},
+func (s *testNodeStore) Touch(ctx context.Context, id string, expireAt time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.touchCalls++
+	n, ok := s.byID[id]
+	if !ok {
+		return false, nil
 	}
-	coord.groupsCh <- cronsun.GroupEvent{Type: cronsun.EventDelete, ID: "g1"}
-	close(coord.groupsCh)
-
-	n.watchGroups()
-
-	assert.NotContains(t, n.groups, "g1")
-	require.Contains(t, n.groups, "g2")
-	assert.Equal(t, []string{"node1", "node2"}, n.groups["g2"].NodeIDs)
+	n.ExpireAt = expireAt
+	n.Alived = true
+	cp := *n
+	s.nodes = append(s.nodes, &cp)
+	return true, nil
 }
 
-func TestNodeWatchCsctlEvents(t *testing.T) {
+func (s *testNodeStore) MarkOffline(ctx context.Context, id string, now time.Time) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, ok := s.byID[id]
+	if !ok || !n.Alived || n.ExpireAt.IsZero() || n.ExpireAt.After(now) {
+		return false, nil
+	}
+	n.Alived = false
+	n.ExpireAt = time.Time{}
+	return true, nil
+}
+
+func (s *testNodeStore) touchCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.touchCalls
+}
+
+func (s *testNodeStore) lastNode() *cronsun.Node {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.nodes) == 0 {
+		return nil
+	}
+	return s.nodes[len(s.nodes)-1]
+}
+
+func TestNodePollInstructionsCsctl(t *testing.T) {
 	store := &testNodeStore{}
 	coord := newNodeTestCoordinator()
-	coord.csctlCh = make(chan cronsun.CsctlEvent, 2)
 	n := newTestNode()
 	n.repo = &cronsun.Repository{Nodes: store}
 	n.coord = coord
 
-	coord.csctlCh <- cronsun.CsctlEvent{Cmd: &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdSync}}
-	coord.csctlCh <- cronsun.CsctlEvent{Cmd: &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdRmOld}}
-	close(coord.csctlCh)
+	// 首次轮询只初始化游标，不消费历史指令
+	coord.pushInstruction(cronsun.Instruction{ID: 10, Kind: cronsun.InstructionNotice, Payload: "{}"})
+	n.pollInstructions()
+	assert.Empty(t, store.nodes)
 
-	n.watchCsctl()
+	coord.pushInstruction(cronsun.Instruction{
+		ID: 11, Kind: cronsun.InstructionCsctl,
+		Payload: `{"Cmd":2}`,
+	})
+	coord.pushInstruction(cronsun.Instruction{
+		ID: 12, Kind: cronsun.InstructionCsctl,
+		Payload: `{"Cmd":1}`,
+	})
+	n.pollInstructions()
 
 	require.Len(t, store.nodes, 1)
-	assert.Same(t, n.Node, store.nodes[0])
+	assert.Equal(t, n.ID, store.lastNode().ID)
 	assert.Equal(t, []string{n.IP}, store.deleted)
-	assert.Equal(t, []string{n.IP}, coord.deletedPresence)
+
+	// 已消费的游标不会重复处理
+	n.pollInstructions()
+	assert.Len(t, store.nodes, 1)
+	assert.Equal(t, []string{n.IP}, store.deleted)
 }
 
-func TestNodeRegisterUsesCoordinatorLease(t *testing.T) {
+func TestNodePollInstructionsCsctlIncludeExclude(t *testing.T) {
+	store := &testNodeStore{}
+	coord := newNodeTestCoordinator()
+	n := newTestNode()
+	n.repo = &cronsun.Repository{Nodes: store}
+	n.coord = coord
+
+	coord.latestID = 1
+	n.pollInstructions()
+	coord.pushInstruction(cronsun.Instruction{
+		ID: 2, Kind: cronsun.InstructionCsctl,
+		Payload: `{"Cmd":2,"Include":["other"]}`,
+	})
+	coord.pushInstruction(cronsun.Instruction{
+		ID: 3, Kind: cronsun.InstructionCsctl,
+		Payload: `{"Cmd":1,"Exclude":["node1"]}`,
+	})
+	coord.pushInstruction(cronsun.Instruction{
+		ID: 4, Kind: cronsun.InstructionCsctl,
+		Payload: `{"Cmd":2,"Exclude":["other"]}`,
+	})
+	n.pollInstructions()
+
+	require.Len(t, store.nodes, 1)
+	assert.Equal(t, n.ID, store.lastNode().ID)
+	assert.Empty(t, store.deleted)
+}
+
+func TestNodePollInstructionsOnce(t *testing.T) {
+	store := &testNodeStore{}
+	coord := newNodeTestCoordinator()
+	n := newTestNode()
+	n.repo = &cronsun.Repository{Nodes: store}
+	n.coord = coord
+
+	rule := mustTestRule(t, "r1", "0 0 0 1 1 *", nil, []string{"node1"}, nil)
+	job := newTestJob("job1", "g1", rule)
+	target := filepath.Join(t.TempDir(), "once-ran")
+	job.Command = "sh -c 'touch " + target + "'"
+	require.NoError(t, job.Valid())
+	n.jobs["job1"] = job
+
+	n.pollInstructions()
+
+	// 目标节点不匹配时不执行
+	coord.pushInstruction(cronsun.Instruction{
+		ID: 1, Kind: cronsun.InstructionOnce, Payload: `{"group":"g1","jobId":"job1","nodeId":"other"}`,
+	})
+	n.pollInstructions()
+	_, err := os.Stat(target)
+	assert.True(t, os.IsNotExist(err))
+
+	// 空 NodeID 表示所有运行该任务的节点都执行
+	coord.pushInstruction(cronsun.Instruction{
+		ID: 2, Kind: cronsun.InstructionOnce, Payload: `{"group":"g1","jobId":"job1","nodeId":""}`,
+	})
+	n.pollInstructions()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(target)
+		return err == nil
+	}, 3*time.Second, 20*time.Millisecond)
+}
+
+func TestNodePollKilledProcs(t *testing.T) {
+	coord := newNodeTestCoordinator()
+	n := newTestNode()
+	n.coord = coord
+
+	killed := &cronsun.Process{ID: "not-a-pid", JobID: "j1", Group: "g1", NodeID: "node1"}
+	killed.Killed = true
+	coord.procs = []*cronsun.Process{killed}
+	require.NotPanics(t, n.pollKilledProcs)
+	assert.True(t, n.killedProcs["node1/g1/j1/not-a-pid"])
+
+	coord.procs = nil
+	n.pollKilledProcs()
+	assert.Empty(t, n.killedProcs)
+}
+
+func TestNodeRegisterWritesPresence(t *testing.T) {
+	store := &testNodeStore{}
 	coord := newNodeTestCoordinator()
 	cfg := &conf.Conf{
 		UUIDFile: filepath.Join(t.TempDir(), "uuid"),
 		PIDFile:  filepath.Join(t.TempDir(), "node.pid"),
 		TTL:      10,
 	}
-	n, err := NewNodeWithServices(cfg, nil, coord)
+	repo := &cronsun.Repository{Nodes: store}
+	n, err := NewNodeWithServices(cfg, repo, coord)
 	require.NoError(t, err)
 	t.Cleanup(n.removePIDFile)
 
+	before := time.Now()
 	require.NoError(t, n.Register())
-	assert.Equal(t, 12*time.Second, coord.leaseTTL)
-	assert.Equal(t, 1, coord.putPresence)
-	assert.Equal(t, n.PID, coord.presence[n.ID])
+
+	stored, err := store.Get(context.Background(), n.ID)
+	require.NoError(t, err)
+	assert.Equal(t, n.PID, stored.PID)
+	assert.True(t, stored.ExpireAt.After(before.Add(11*time.Second)))
+	assert.True(t, stored.ExpireAt.Before(before.Add(14*time.Second)))
 
 	data, err := os.ReadFile(n.PIDFile)
 	require.NoError(t, err)
 	assert.Equal(t, n.PID, string(data))
 
-	// 已存在存活进程时再次注册应失败
-	coord.presence[n.ID] = strconv.Itoa(os.Getpid())
+	// 已存在未过期且本机进程存活时再次注册应失败
+	require.NoError(t, store.Upsert(context.Background(), &cronsun.Node{
+		ID: n.ID, PID: strconv.Itoa(os.Getpid()), Alived: true, ExpireAt: time.Now().Add(time.Minute),
+	}))
 	err = n.Register()
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exist")
+
+	// 过期记录不再阻止注册
+	require.NoError(t, store.Upsert(context.Background(), &cronsun.Node{
+		ID: n.ID, PID: strconv.Itoa(os.Getpid()), Alived: true, ExpireAt: time.Now().Add(-time.Minute),
+	}))
+	require.NoError(t, n.Register())
 }
 
 func TestNodeStopUsesServices(t *testing.T) {
 	store := &testNodeStore{}
 	coord := newNodeTestCoordinator()
-	coord.presence["node1"] = "123"
 	n := newTestNode()
 	n.repo = &cronsun.Repository{Nodes: store}
 	n.coord = coord
 
 	n.Stop(nil)
 
-	require.Len(t, store.nodes, 1)
-	assert.False(t, store.nodes[0].Alived)
-	assert.Equal(t, []string{"node1"}, coord.deletedPresence)
+	last := store.lastNode()
+	require.NotNil(t, last)
+	assert.False(t, last.Alived)
+	assert.True(t, last.ExpireAt.IsZero())
 }
 
-func TestNodeWatchCsctlIncludeExclude(t *testing.T) {
+func TestNodeRunInitialSyncAndLoops(t *testing.T) {
 	store := &testNodeStore{}
 	coord := newNodeTestCoordinator()
-	coord.csctlCh = make(chan cronsun.CsctlEvent, 4)
-	n := newTestNode()
-	n.repo = &cronsun.Repository{Nodes: store}
-	n.coord = coord
+	jobs := &memJobStore{}
+	groups := &memGroupStore{}
+	rule := mustTestRule(t, "r1", "* * * * * *", nil, []string{"node1"}, nil)
+	job := newTestJob("job1", "g1", rule)
+	job.Version = 1
+	jobs.jobs = []*cronsun.Job{job}
 
-	coord.csctlCh <- cronsun.CsctlEvent{Cmd: &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdSync, Include: []string{"other"}}}
-	coord.csctlCh <- cronsun.CsctlEvent{Cmd: &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdRmOld, Exclude: []string{"node1"}}}
-	coord.csctlCh <- cronsun.CsctlEvent{Cmd: &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdSync, Exclude: []string{"other"}}}
-	close(coord.csctlCh)
-
-	n.watchCsctl()
-
-	require.Len(t, store.nodes, 1)
-	assert.Same(t, n.Node, store.nodes[0])
-	assert.Empty(t, store.deleted)
-	assert.Empty(t, coord.deletedPresence)
-}
-
-type orderTestCoordinator struct {
-	*nodeTestCoordinator
-
-	mu             sync.Mutex
-	watchJobsFirst bool
-	listBefore     bool
-}
-
-func (c *orderTestCoordinator) WatchJobs(ctx context.Context) (<-chan cronsun.JobEvent, error) {
-	c.mu.Lock()
-	c.watchJobsFirst = true
-	c.mu.Unlock()
-	return nil, nil
-}
-
-func (c *orderTestCoordinator) markListed() {
-	c.mu.Lock()
-	if !c.watchJobsFirst {
-		c.listBefore = true
-	}
-	c.mu.Unlock()
-}
-
-type orderJobStore struct {
-	cronsun.JobStore
-	coord *orderTestCoordinator
-}
-
-func (s *orderJobStore) List(ctx context.Context, group string) ([]*cronsun.Job, error) {
-	s.coord.markListed()
-	return nil, nil
-}
-
-type orderGroupStore struct {
-	cronsun.GroupStore
-	coord *orderTestCoordinator
-}
-
-func (s *orderGroupStore) List(ctx context.Context) ([]*cronsun.Group, error) {
-	s.coord.markListed()
-	return nil, nil
-}
-
-func TestNodeRunOpensWatchersBeforeLoadingJobs(t *testing.T) {
-	coord := &orderTestCoordinator{nodeTestCoordinator: newNodeTestCoordinator()}
-	repo := &cronsun.Repository{
-		Jobs:   &orderJobStore{coord: coord},
-		Groups: &orderGroupStore{coord: coord},
-		Nodes:  &testNodeStore{},
-	}
+	repo := &cronsun.Repository{Jobs: jobs, Groups: groups, Nodes: store}
+	uuidFile := filepath.Join(t.TempDir(), "uuid")
+	require.NoError(t, os.WriteFile(uuidFile, []byte("node1"), 0o600))
 	cfg := &conf.Conf{
-		UUIDFile: filepath.Join(t.TempDir(), "uuid"),
+		UUIDFile: uuidFile,
 		PIDFile:  filepath.Join(t.TempDir(), "node.pid"),
 		TTL:      10,
 	}
 	n, err := NewNodeWithServices(cfg, repo, coord)
 	require.NoError(t, err)
 	require.NoError(t, n.Run())
+
+	require.Contains(t, n.jobs, "job1")
+	require.Contains(t, n.cmds, "job1r1")
+	last := store.lastNode()
+	require.NotNil(t, last)
+	assert.True(t, last.Alived)
+
 	n.Stop(nil)
-
-	coord.mu.Lock()
-	defer coord.mu.Unlock()
-	assert.True(t, coord.watchJobsFirst)
-	assert.False(t, coord.listBefore)
-}
-
-func TestNodeWatcherConcurrentAccess(t *testing.T) {
-	n := newTestNode()
-	n.groups["g1"] = &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
-	jobsCh := make(chan cronsun.JobEvent, 128)
-	groupsCh := make(chan cronsun.GroupEvent, 128)
-
-	for i := range 20 {
-		id := "job" + strconv.Itoa(i)
-		rule := mustTestRule(t, "r1", "0 0 0 1 1 *", []string{"g1"}, nil, nil)
-		job := newTestJob(id, "jobgroup", rule)
-		jobsCh <- cronsun.JobEvent{Type: cronsun.EventCreate, Job: job}
-		updated := newTestJob(id, "jobgroup", rule)
-		updated.Name = "updated"
-		jobsCh <- cronsun.JobEvent{Type: cronsun.EventModify, Job: updated}
-		groupsCh <- cronsun.GroupEvent{Type: cronsun.EventModify, Group: &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}}
-		if i%3 == 0 {
-			jobsCh <- cronsun.JobEvent{Type: cronsun.EventDelete, ID: id}
-		}
-	}
-	close(jobsCh)
-	close(groupsCh)
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		n.consumeJobs(jobsCh)
-	}()
-	go func() {
-		defer wg.Done()
-		n.consumeGroups(groupsCh)
-	}()
-	wg.Wait()
+	last = store.lastNode()
+	require.NotNil(t, last)
+	assert.False(t, last.Alived)
 }
 
 func TestNodeStopWaitsForRunningJobs(t *testing.T) {
@@ -424,14 +430,16 @@ func TestNodeStopWaitsForRunningJobs(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Stop did not return after running job finished")
 	}
-	assert.Equal(t, []string{"node1"}, coord.deletedPresence)
-	require.Len(t, store.nodes, 1)
-	assert.False(t, store.nodes[0].Alived)
+	last := store.lastNode()
+	require.NotNil(t, last)
+	assert.False(t, last.Alived)
 }
 
-func TestNodeKeepAliveIntervalAllowsMissedBeat(t *testing.T) {
+func TestNodeKeepAliveTouchesAndRefreshesProcs(t *testing.T) {
+	store := &testNodeStore{}
 	coord := newNodeTestCoordinator()
 	n := newTestNode()
+	n.repo = &cronsun.Repository{Nodes: store}
 	n.coord = coord
 	n.ttl = 3
 	n.done = make(chan struct{})
@@ -445,10 +453,7 @@ func TestNodeKeepAliveIntervalAllowsMissedBeat(t *testing.T) {
 	}()
 
 	require.Eventually(t, func() bool {
-		coord.mu.Lock()
-		lease := coord.lease
-		coord.mu.Unlock()
-		return lease != nil && lease.keepAliveCount() >= 1
+		return store.touchCount() >= 1 && coord.refreshCount() >= 1
 	}, 2*time.Second, 50*time.Millisecond)
 
 	close(n.done)

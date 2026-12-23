@@ -49,13 +49,18 @@ type GroupStore interface {
 	Count(ctx context.Context) (int64, error)
 }
 
-// NodeStore 负责节点生命周期信息（存活状态、IP、主机名等）的持久化。
+// NodeStore 负责节点生命周期信息（存活状态、IP、主机名、心跳过期时间等）的持久化。
 type NodeStore interface {
 	Get(ctx context.Context, id string) (*Node, error)
 	List(ctx context.Context) ([]*Node, error)
 	Upsert(ctx context.Context, node *Node) error
 	Delete(ctx context.Context, id string) error
 	IsAlive(ctx context.Context, id string) (bool, error)
+	// Touch 更新节点心跳过期时间并标记在线；节点记录不存在时返回 false。
+	Touch(ctx context.Context, id string, expireAt time.Time) (bool, error)
+	// MarkOffline 仅当节点仍为在线且心跳已过期时将其标记为离线并返回 true，
+	// 用于多 Web 实例下节点掉线告警去重。
+	MarkOffline(ctx context.Context, id string, now time.Time) (bool, error)
 }
 
 // JobLogFilter 描述日志查询条件，避免业务层直接拼装底层数据库查询语句。

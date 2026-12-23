@@ -405,7 +405,7 @@ func (j *Job) KillExecutingJob(ctx *Context) {
 	}
 
 	got.Killed = true
-	if err = coord.PutProc(context.Background(), got, nil); err != nil {
+	if err = coord.PutProc(context.Background(), got); err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}

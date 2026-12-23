@@ -4,6 +4,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"testing"
@@ -299,30 +300,43 @@ func TestIntegrationJobNodesAndExecute(t *testing.T) {
 			Rules: []*cronsun.JobRule{{ID: "r1", Timer: "0 0 * * *"}},
 		})
 
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		onceCh, err := cronsun.WatchOnce(ctx)
+		ctx := context.Background()
+		coord := cronsun.DefaultCoordinator()
+		cursor, err := coord.LatestInstructionID(ctx)
 		require.NoError(t, err)
+		waitOnce := func() cronsun.OnceEvent {
+			t.Helper()
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				list, err := coord.PollInstructions(ctx, cursor, 200)
+				require.NoError(t, err)
+				for _, ins := range list {
+					cursor = ins.ID
+					if ins.Kind != cronsun.InstructionOnce {
+						continue
+					}
+					var ev cronsun.OnceEvent
+					require.NoError(t, json.Unmarshal([]byte(ins.Payload), &ev))
+					return ev
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("timeout waiting once instruction")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
 
 		admin.put("/v1/job/default-je/execute?node=n1", nil).expect(t, http.StatusNoContent)
-		select {
-		case ev := <-onceCh:
-			assert.Equal(t, "default", ev.Group)
-			assert.Equal(t, "je", ev.JobID)
-			assert.Equal(t, "n1", ev.NodeID)
-		case <-time.After(3 * time.Second):
-			t.Fatal("timeout waiting once event")
-		}
+		ev := waitOnce()
+		assert.Equal(t, "default", ev.Group)
+		assert.Equal(t, "je", ev.JobID)
+		assert.Equal(t, "n1", ev.NodeID)
 
 		admin.put("/v1/job/default-je/execute", nil).expect(t, http.StatusNoContent)
-		select {
-		case ev := <-onceCh:
-			assert.Equal(t, "default", ev.Group)
-			assert.Equal(t, "je", ev.JobID)
-			assert.Empty(t, ev.NodeID)
-		case <-time.After(3 * time.Second):
-			t.Fatal("timeout waiting once event")
-		}
+		ev = waitOnce()
+		assert.Equal(t, "default", ev.Group)
+		assert.Equal(t, "je", ev.JobID)
+		assert.Empty(t, ev.NodeID)
 	})
 }
 
@@ -414,7 +428,7 @@ func TestIntegrationExecutingJobs(t *testing.T) {
 		{ID: "102", JobID: "j1", Group: "g1", NodeID: "node2", ProcessVal: cronsun.ProcessVal{Time: t2, Killed: true}},
 		{ID: "103", JobID: "j2", Group: "g2", NodeID: "node1", ProcessVal: cronsun.ProcessVal{Time: t3}},
 	} {
-		require.NoError(t, coord.PutProc(ctx, p, nil))
+		require.NoError(t, coord.PutProc(ctx, p))
 	}
 
 	getProcs := func(query string) []procItem {

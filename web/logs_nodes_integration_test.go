@@ -170,7 +170,7 @@ func TestIntegrationNodes(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	n1 := &cronsun.Node{
 		ID: "10.0.0.1", PID: "111", IP: "10.0.0.1", Hostname: "host1",
-		Version: "v1", UpTime: now, Alived: true,
+		Version: "v1", UpTime: now, Alived: true, ExpireAt: now.Add(time.Minute),
 	}
 	n2 := &cronsun.Node{
 		ID: "10.0.0.2", PID: "222", IP: "10.0.0.2", Hostname: "host2",
@@ -180,7 +180,6 @@ func TestIntegrationNodes(t *testing.T) {
 	repo := cronsun.DefaultRepository()
 	require.NoError(t, repo.Nodes.Upsert(ctx, n1))
 	require.NoError(t, repo.Nodes.Upsert(ctx, n2))
-	require.NoError(t, cronsun.DefaultCoordinator().PutNodePresence(ctx, n1.ID, n1.PID, nil))
 
 	r := admin.get("/v1/nodes")
 	r.expect(t, http.StatusOK)

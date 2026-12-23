@@ -55,7 +55,10 @@ func (n *Node) syncNode() {
 		log.Errorf("sync node err: %s", cronsun.ErrNotInitialized.Error())
 		return
 	}
-	if err := repo.Nodes.Upsert(n.nodeContext(), n.Node); err != nil {
+	n.metaMu.Lock()
+	cp := *n.Node
+	n.metaMu.Unlock()
+	if err := repo.Nodes.Upsert(n.nodeContext(), &cp); err != nil {
 		log.Errorf(err.Error())
 	}
 }
@@ -63,8 +66,5 @@ func (n *Node) syncNode() {
 func (n *Node) rmOldInfo() {
 	if repo := n.repository(); repo != nil && repo.Nodes != nil {
 		_ = repo.Nodes.Delete(n.nodeContext(), n.IP)
-	}
-	if coord := n.coordinator(); coord != nil {
-		_ = coord.DeleteNodePresence(n.nodeContext(), n.IP)
 	}
 }
