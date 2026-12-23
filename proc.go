@@ -181,8 +181,14 @@ func (l *leaseID) set(gen uint64) error {
 	return nil
 }
 
+// HeartbeatInterval 返回租约心跳间隔：TTL 的三分之一，最小 1 秒，
+// 使单次心跳丢失仍有足够重试窗口。
+func HeartbeatInterval(ttl int64) time.Duration {
+	return max(time.Duration(ttl)*time.Second/3, time.Second)
+}
+
 func (l *leaseID) keepAlive(done <-chan struct{}, ttl int64, gen uint64) {
-	duration := time.Duration(ttl) * time.Second
+	duration := HeartbeatInterval(ttl)
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
 	for {

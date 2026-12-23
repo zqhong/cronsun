@@ -27,15 +27,76 @@ type sqlCoordinator struct {
 	ownerMu        sync.Mutex
 	presenceOwners map[string]*sqlLease
 	procOwners     map[procKey]*sqlLease
+
+	// 所有 Watch 共享同一个 changes 轮询协程，避免每个 topic 各自查询数据库。
+	feedOnce sync.Once
+	feedMu   sync.Mutex
+	feedSubs map[*changeSubscription]struct{}
+	feedWake chan struct{}
 }
 
 func newSQLCoordinator(b *sqlBackend) *sqlCoordinator {
 	return &sqlCoordinator{
 		backend:        b,
-		pollInterval:   100 * time.Millisecond,
+		pollInterval:   500 * time.Millisecond,
 		presenceOwners: make(map[string]*sqlLease),
 		procOwners:     make(map[procKey]*sqlLease),
+		feedSubs:       make(map[*changeSubscription]struct{}),
+		feedWake:       make(chan struct{}, 1),
 	}
+}
+
+// changeSubscription 保存单个 watcher 的消费位置与待投递事件队列。
+type changeSubscription struct {
+	topic  string
+	cursor int
+
+	mu     sync.Mutex
+	cond   *sync.Cond
+	queue  []*ent.Change
+	closed bool
+}
+
+func newChangeSubscription(topic string, cursor int) *changeSubscription {
+	sub := &changeSubscription{topic: topic, cursor: cursor}
+	sub.cond = sync.NewCond(&sub.mu)
+	return sub
+}
+
+func (s *changeSubscription) push(row *ent.Change) {
+	s.mu.Lock()
+	if !s.closed {
+		s.queue = append(s.queue, row)
+		s.cond.Signal()
+	}
+	s.mu.Unlock()
+}
+
+func (s *changeSubscription) pop() (*ent.Change, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for len(s.queue) == 0 && !s.closed {
+		s.cond.Wait()
+	}
+	if len(s.queue) == 0 {
+		return nil, false
+	}
+	row := s.queue[0]
+	s.queue[0] = nil
+	s.queue = s.queue[1:]
+	if len(s.queue) == 0 {
+		s.queue = nil
+	}
+	return row, true
+}
+
+func (s *changeSubscription) close() {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		s.cond.Broadcast()
+	}
+	s.mu.Unlock()
 }
 
 type sqlLease struct {
@@ -466,6 +527,10 @@ func (c *sqlCoordinator) deleteNodePresenceWith(ctx context.Context, nodeID stri
 }
 
 func (c *sqlCoordinator) expireNodePresence(ctx context.Context, nodeID string, now time.Time) error {
+	c.ownerMu.Lock()
+	owner := c.presenceOwners[nodeID]
+	c.ownerMu.Unlock()
+
 	tx, err := c.backend.client.Tx(ctx)
 	if err != nil {
 		return err
@@ -488,7 +553,10 @@ func (c *sqlCoordinator) expireNodePresence(ctx context.Context, nodeID string, 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	c.detachPresence(nodeID)
+	// 仅当归属仍是过期前的 lease 时解绑，避免误删并发重新注册的新 lease。
+	if owner != nil {
+		c.detachPresenceIf(nodeID, owner)
+	}
 	return nil
 }
 
@@ -675,6 +743,11 @@ func (c *sqlCoordinator) deleteProcByKeyWith(ctx context.Context, k procKey, det
 }
 
 func (c *sqlCoordinator) expireProc(ctx context.Context, e *ent.Proc, now time.Time) error {
+	k := procKey{nodeID: e.NodeID, group: e.JobGroup, jobID: e.JobID, procID: e.ProcID}
+	c.ownerMu.Lock()
+	owner := c.procOwners[k]
+	c.ownerMu.Unlock()
+
 	tx, err := c.backend.client.Tx(ctx)
 	if err != nil {
 		return err
@@ -687,7 +760,6 @@ func (c *sqlCoordinator) expireProc(ctx context.Context, e *ent.Proc, now time.T
 	if err != nil {
 		return err
 	}
-	k := procKey{nodeID: e.NodeID, group: e.JobGroup, jobID: e.JobID, procID: e.ProcID}
 	if n == 0 {
 		return nil
 	}
@@ -697,7 +769,9 @@ func (c *sqlCoordinator) expireProc(ctx context.Context, e *ent.Proc, now time.T
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	c.detachProc(k)
+	if owner != nil {
+		c.detachProcIf(k, owner)
+	}
 	return nil
 }
 
@@ -755,64 +829,154 @@ func (c *sqlCoordinator) currentRevision(ctx context.Context) (int, error) {
 	return id, nil
 }
 
-func watchTopic[T any](ctx context.Context, c *sqlCoordinator, topic string, conv func(*ent.Change) (T, bool)) (<-chan T, error) {
-	rev, err := c.currentRevision(ctx)
-	if err != nil {
-		return nil, err
+func (c *sqlCoordinator) subscribe(topic string, cursor int) *changeSubscription {
+	sub := newChangeSubscription(topic, cursor)
+	c.feedOnce.Do(func() {
+		go c.runChangeFeed()
+	})
+	c.feedMu.Lock()
+	c.feedSubs[sub] = struct{}{}
+	c.feedMu.Unlock()
+	c.wakeFeed()
+	return sub
+}
+
+func (c *sqlCoordinator) unsubscribe(sub *changeSubscription) {
+	sub.close()
+	c.feedMu.Lock()
+	delete(c.feedSubs, sub)
+	c.feedMu.Unlock()
+	c.wakeFeed()
+}
+
+func (c *sqlCoordinator) wakeFeed() {
+	select {
+	case c.feedWake <- struct{}{}:
+	default:
 	}
-	out := make(chan T, 16)
-	go func() {
-		defer close(out)
-		last := rev
-		ticker := time.NewTicker(c.pollInterval)
-		defer ticker.Stop()
+}
+
+func (c *sqlCoordinator) snapshotFeedSubs() []*changeSubscription {
+	c.feedMu.Lock()
+	defer c.feedMu.Unlock()
+	subs := make([]*changeSubscription, 0, len(c.feedSubs))
+	for sub := range c.feedSubs {
+		subs = append(subs, sub)
+	}
+	return subs
+}
+
+// runChangeFeed 是唯一的 changes 轮询协程：按所有订阅者中最小的游标拉取变更，
+// 在内存中按 topic 分发，新订阅者加入时可从各自起始 revision 补发。
+func (c *sqlCoordinator) runChangeFeed() {
+	ticker := time.NewTicker(c.pollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.backend.done:
+			return
+		default:
+		}
+
+		subs := c.snapshotFeedSubs()
+		if len(subs) == 0 {
+			select {
+			case <-c.backend.done:
+				return
+			case <-c.feedWake:
+				continue
+			}
+		}
+
+		minCursor := subs[0].cursor
+		for _, sub := range subs[1:] {
+			if sub.cursor < minCursor {
+				minCursor = sub.cursor
+			}
+		}
+
 		for {
-			for {
+			select {
+			case <-c.backend.done:
+				return
+			default:
+			}
+			rows, err := c.backend.client.Change.Query().
+				Where(change.IDGT(minCursor)).
+				Order(change.ByID(entsql.OrderAsc())).
+				Limit(200).
+				All(c.backend.ctx)
+			if err != nil {
 				select {
 				case <-c.backend.done:
 					return
 				default:
 				}
-				rows, err := c.backend.client.Change.Query().
-					Where(change.TopicEQ(topic), change.IDGT(last)).
-					Order(change.ByID(entsql.OrderAsc())).
-					Limit(200).
-					All(ctx)
-				if err != nil {
-					if ctx.Err() != nil {
-						return
-					}
-					select {
-					case <-c.backend.done:
-						return
-					default:
-					}
-					log.Warnf("watch %s err: %s", topic, err.Error())
-					break
-				}
-				if len(rows) == 0 {
-					break
-				}
-				for _, row := range rows {
-					last = row.ID
-					ev, ok := conv(row)
-					if !ok {
-						continue
-					}
-					if !emitEvent(ctx, out, ev) {
-						return
+				log.Warnf("watch changes err: %s", err.Error())
+				break
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for _, row := range rows {
+				for _, sub := range subs {
+					if row.ID > sub.cursor {
+						if row.Topic == sub.topic {
+							sub.push(row)
+						}
+						sub.cursor = row.ID
 					}
 				}
-				if len(rows) < 200 {
-					break
+				if row.ID > minCursor {
+					minCursor = row.ID
 				}
 			}
-			select {
-			case <-ctx.Done():
+			if len(rows) < 200 {
+				break
+			}
+		}
+
+		select {
+		case <-c.backend.done:
+			return
+		case <-c.feedWake:
+		case <-ticker.C:
+		}
+	}
+}
+
+func watchTopic[T any](ctx context.Context, c *sqlCoordinator, topic string, conv func(*ent.Change) (T, bool)) (<-chan T, error) {
+	rev, err := c.currentRevision(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sub := c.subscribe(topic, rev)
+	out := make(chan T, 16)
+	stop := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			sub.close()
+		case <-c.backend.done:
+			sub.close()
+		case <-stop:
+		}
+	}()
+	go func() {
+		defer close(out)
+		defer close(stop)
+		defer c.unsubscribe(sub)
+		for {
+			row, ok := sub.pop()
+			if !ok {
 				return
-			case <-c.backend.done:
+			}
+			ev, ok := conv(row)
+			if !ok {
+				continue
+			}
+			if !emitEvent(ctx, out, ev) {
 				return
-			case <-ticker.C:
 			}
 		}
 	}()
@@ -961,8 +1125,8 @@ func (c *sqlCoordinator) expireAll(ctx context.Context) {
 		log.Warnf("expire sessions err: %s", err.Error())
 	}
 
-	query := rebind(c.backend.dialect, "DELETE FROM job_locks WHERE expire_at <= ? AND lock_key NOT IN (?, ?)")
-	if _, err := c.backend.db.ExecContext(ctx, query, now, sqlSerializeChanges, sqlSerializeJobLatestLog); err != nil && ctx.Err() == nil {
+	query := rebind(c.backend.dialect, "DELETE FROM job_locks WHERE expire_at <= ? AND lock_key NOT IN (?)")
+	if _, err := c.backend.db.ExecContext(ctx, query, now, sqlSerializeChanges); err != nil && ctx.Err() == nil {
 		log.Warnf("expire job locks err: %s", err.Error())
 	}
 }

@@ -75,6 +75,15 @@ func (l link) delGroupJob(gid, jid string) {
 	delete(js, jid)
 }
 
+func (l link) delJobID(jid string) {
+	for gid, js := range l {
+		delete(js, jid)
+		if len(js) == 0 {
+			delete(l, gid)
+		}
+	}
+}
+
 func (l link) delGroup(gid string) {
 	delete(l, gid)
 }

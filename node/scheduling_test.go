@@ -307,7 +307,7 @@ func TestNodeDelJob(t *testing.T) {
 		assert.NotContains(t, n.link["g1"], "job1")
 	})
 
-	t.Run("job not running on node is cleaned by groupAddNode", func(t *testing.T) {
+	t.Run("job not running on node also cleans stale link", func(t *testing.T) {
 		n := newTestNode()
 		n.groups["g2"] = &cronsun.Group{ID: "g2", NodeIDs: []string{"node2"}}
 		rule := mustTestRule(t, "r1", "* * * * * *", []string{"g2"}, nil, nil)
@@ -318,7 +318,7 @@ func TestNodeDelJob(t *testing.T) {
 		n.delJob("job1")
 		assert.True(t, n.delIDs["job1"])
 		assert.NotContains(t, n.jobs, "job1")
-		require.Contains(t, n.link["g2"], "job1")
+		assert.NotContains(t, n.link["g2"], "job1")
 
 		n.groupAddNode(&cronsun.Group{ID: "g2", NodeIDs: []string{"node1", "node2"}})
 		assert.NotContains(t, n.link["g2"], "job1")

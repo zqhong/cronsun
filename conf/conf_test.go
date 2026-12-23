@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
@@ -37,11 +38,25 @@ func TestSQLConfigNormalize(t *testing.T) {
 		assert.Contains(t, dsn, "parseTime=true")
 	})
 
-	t.Run("mysql dsn adds parseTime", func(t *testing.T) {
+	t.Run("mysql dsn adds parseTime and loc", func(t *testing.T) {
 		c := &SQLConfig{Driver: "mysql", DSN: "u:p@tcp(db:3306)/cronsun"}
 		_, dsn, err := c.Normalize()
 		require.NoError(t, err)
 		assert.Contains(t, dsn, "parseTime=true")
+		assert.Contains(t, dsn, "loc=Local")
+		parsed, err := mysql.ParseDSN(dsn)
+		require.NoError(t, err)
+		assert.Equal(t, time.Local, parsed.Loc)
+	})
+
+	t.Run("mysql dsn keeps explicit loc", func(t *testing.T) {
+		c := &SQLConfig{Driver: "mysql", DSN: "u:p@tcp(db:3306)/cronsun?parseTime=true&loc=UTC"}
+		_, dsn, err := c.Normalize()
+		require.NoError(t, err)
+		assert.NotContains(t, dsn, "loc=Local")
+		parsed, err := mysql.ParseDSN(dsn)
+		require.NoError(t, err)
+		assert.Equal(t, time.UTC, parsed.Loc)
 	})
 
 	t.Run("postgres from fields", func(t *testing.T) {

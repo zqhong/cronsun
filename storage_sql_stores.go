@@ -163,6 +163,11 @@ func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, versio
 	if _, err := tx.Job.Delete().Where(job.IDEQ(existing.ID)).Exec(ctx); err != nil {
 		return err
 	}
+	if _, err := tx.JobLatestLog.Delete().
+		Where(joblatestlog.JobGroupEQ(oldGroup), joblatestlog.JobIDEQ(jb.ID)).
+		Exec(ctx); err != nil {
+		return err
+	}
 	if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, jb.ID, EventDelete, nil); err != nil {
 		return err
 	}
@@ -262,6 +267,11 @@ func (s *sqlJobStore) Delete(ctx context.Context, group, id string) error {
 		return err
 	}
 	if n > 0 {
+		if _, err := tx.JobLatestLog.Delete().
+			Where(joblatestlog.JobGroupEQ(group), joblatestlog.JobIDEQ(id)).
+			Exec(ctx); err != nil {
+			return err
+		}
 		if err := s.backend.appendChange(ctx, tx, sqlTopicJobs, id, EventDelete, nil); err != nil {
 			return err
 		}
@@ -751,10 +761,6 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 		}
 		defer func() { _ = tx.Rollback() }()
 
-		// 串行化“查最新日志 -> 写入/更新”步骤，避免并发产生重复最新日志。
-		if err := s.backend.serializeWrites(ctx, tx, sqlSerializeJobLatestLog); err != nil {
-			return err
-		}
 		create := tx.JobLog.Create().
 			SetLogID(l.ID).
 			SetJobID(l.JobID).
@@ -779,12 +785,9 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 		latest, err := tx.JobLatestLog.Query().
 			Where(
 				joblatestlog.NodeIDEQ(l.Node),
-				joblatestlog.HostnameEQ(l.Hostname),
-				joblatestlog.IPEQ(l.IP),
 				joblatestlog.JobIDEQ(l.JobID),
 				joblatestlog.JobGroupEQ(l.JobGroup),
 			).
-			Order(joblatestlog.ByID(entsql.OrderDesc())).
 			First(ctx)
 		switch {
 		case ent.IsNotFound(err):
@@ -816,6 +819,8 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 				SetRefLogID(l.ID).
 				SetRunUser(l.User).
 				SetName(l.Name).
+				SetHostname(l.Hostname).
+				SetIP(l.IP).
 				SetCommand(l.Command).
 				SetOutput(l.Output).
 				SetSuccess(l.Success).
@@ -836,13 +841,26 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 
 func (s *sqlJobLogStore) Cleanup(ctx context.Context, now time.Time, expiration time.Duration) error {
 	cutoff := now.Add(-expiration)
-	_, err := s.backend.client.JobLog.Delete().
+	_, errLog := s.backend.client.JobLog.Delete().
 		Where(joblog.Or(
 			joblog.And(joblog.CleanupNotNil(), joblog.CleanupLTE(now)),
 			joblog.And(joblog.CleanupIsNil(), joblog.EndTimeLTE(cutoff)),
 		)).
 		Exec(ctx)
-	return err
+
+	_, errLatest := s.backend.client.JobLatestLog.Delete().
+		Where(joblatestlog.Or(
+			joblatestlog.And(joblatestlog.CleanupNotNil(), joblatestlog.CleanupLTE(now)),
+			joblatestlog.And(joblatestlog.CleanupIsNil(), joblatestlog.EndTimeLTE(cutoff)),
+		)).
+		Exec(ctx)
+
+	// 清理任务已被删除（或迁移分组）后遗留的最新日志。
+	orphanQuery := "DELETE FROM job_latest_logs WHERE NOT EXISTS (" +
+		"SELECT 1 FROM jobs WHERE jobs.job_group = job_latest_logs.job_group " +
+		"AND jobs.job_id = job_latest_logs.job_id)"
+	_, errOrphan := s.backend.db.ExecContext(ctx, rebind(s.backend.dialect, orphanQuery))
+	return errors.Join(errLog, errLatest, errOrphan)
 }
 
 func (s *sqlJobLogStore) UpdateNodeRefs(ctx context.Context, update LogNodeRefUpdate) error {

@@ -238,3 +238,19 @@ func TestProcExitThenReloadDoesNotRestartLease(t *testing.T) {
 		assert.Nil(t, l.get())
 	}
 }
+
+func TestHeartbeatInterval(t *testing.T) {
+	cases := []struct {
+		ttl  int64
+		want time.Duration
+	}{
+		{ttl: 0, want: time.Second},
+		{ttl: 1, want: time.Second},
+		{ttl: 3, want: time.Second},
+		{ttl: 10, want: 3333333333 * time.Nanosecond},
+		{ttl: 600, want: 200 * time.Second},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.want, HeartbeatInterval(tc.ttl), "ttl=%d", tc.ttl)
+	}
+}

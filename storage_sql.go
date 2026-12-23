@@ -34,8 +34,15 @@ const (
 
 	// 内部串行化锁：MySQL/PostgreSQL 的自增 ID 在事务提交前分配，
 	// 所有写 changes 的事务必须先更新对应行以串行化提交顺序，避免 watcher 跳过未提交事件。
-	sqlSerializeChanges      = "__cronsun_internal_changes"
-	sqlSerializeJobLatestLog = "__cronsun_internal_job_latest_log"
+	sqlSerializeChanges = "__cronsun_internal_changes"
+
+	// legacyJobLatestLogLock 是旧版本用于串行化最新日志写入的内部锁，升级后清理。
+	legacyJobLatestLogLock = "__cronsun_internal_job_latest_log"
+
+	// sweeperInterval 与 changes 清理周期，仅由 web 进程启动。
+	sweeperInterval       = 2 * time.Second
+	changeCleanupInterval = 10 * time.Minute
+	changeRetention       = 24 * time.Hour
 
 	sqlTopicJobs    = "jobs"
 	sqlTopicGroups  = "groups"
@@ -54,9 +61,10 @@ type SQLStorage struct {
 	db      *sql.DB
 	client  *ent.Client
 
-	stopCh    chan struct{}
-	closeOnce sync.Once
-	wg        sync.WaitGroup
+	stopCh      chan struct{}
+	closeOnce   sync.Once
+	sweeperOnce sync.Once
+	wg          sync.WaitGroup
 }
 
 type sqlBackend struct {
@@ -64,6 +72,8 @@ type sqlBackend struct {
 	db      *sql.DB
 	dialect string
 	done    chan struct{}
+	ctx     context.Context //nolint:containedctx // 共享变更轮询的生命周期上下文
+	cancel  context.CancelFunc
 }
 
 // OpenSQL 打开 SQL 数据库、执行 ent 迁移并返回 SQL 存储实现。
@@ -94,6 +104,11 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		return nil, err
 	}
 
+	if err := dedupeJobLatestLogs(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	drv := entsql.OpenDB(driver, db)
 	client := ent.NewClient(ent.Driver(drv))
 	if err := client.Schema.Create(ctx); err != nil {
@@ -102,7 +117,15 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		return nil, err
 	}
 
-	backend := &sqlBackend{client: client, db: db, dialect: driver, done: make(chan struct{})}
+	feedCtx, feedCancel := context.WithCancel(context.Background())
+	backend := &sqlBackend{
+		client:  client,
+		db:      db,
+		dialect: driver,
+		done:    make(chan struct{}),
+		ctx:     feedCtx,
+		cancel:  feedCancel,
+	}
 	coord := newSQLCoordinator(backend)
 	s := &SQLStorage{
 		backend: backend,
@@ -125,8 +148,30 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		Sessions: &sqlSessionStore{backend: backend},
 		Stats:    &sqlStatStore{backend: backend},
 	}
-	s.startSweeper()
 	return s, nil
+}
+
+// dedupeJobLatestLogs 在建唯一索引前清理历史重复的最新日志，每个 (node_id, job_group, job_id) 仅保留最新一条。
+func dedupeJobLatestLogs(ctx context.Context, db *sql.DB) error {
+	query := "DELETE FROM job_latest_logs WHERE id NOT IN (" +
+		"SELECT keep_id FROM (" +
+		"SELECT MAX(id) AS keep_id FROM job_latest_logs GROUP BY node_id, job_group, job_id" +
+		") AS keep_rows)"
+	_, err := db.ExecContext(ctx, query)
+	if err != nil && isMissingTableErr(err) {
+		return nil
+	}
+	return err
+}
+
+func isMissingTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such table") ||
+		strings.Contains(msg, "doesn't exist") ||
+		strings.Contains(msg, "does not exist")
 }
 
 func normalizeSQLiteDSN(driver, dsn string) string {
@@ -210,7 +255,7 @@ func (s *SQLStorage) Reset(ctx context.Context) error {
 		func() error { _, err := s.client.Session.Delete().Exec(ctx); return err },
 		func() error {
 			_, err := s.client.JobLock.Delete().
-				Where(joblock.LockKeyNotIn(sqlSerializeChanges, sqlSerializeJobLatestLog)).
+				Where(joblock.LockKeyNotIn(sqlSerializeChanges)).
 				Exec(ctx)
 			return err
 		},
@@ -234,6 +279,7 @@ func (s *SQLStorage) Close() error {
 	s.closeOnce.Do(func() {
 		close(s.stopCh)
 		close(s.backend.done)
+		s.backend.cancel()
 		s.wg.Wait()
 		err = errors.Join(s.client.Close(), s.db.Close())
 	})
@@ -246,25 +292,28 @@ func (s *SQLStorage) CleanupChanges(ctx context.Context, before time.Time) error
 	return err
 }
 
-func (s *SQLStorage) startSweeper() {
-	s.wg.Go(func() {
-		ticker := time.NewTicker(200 * time.Millisecond)
-		defer ticker.Stop()
-		cleanupTicker := time.NewTicker(10 * time.Minute)
-		defer cleanupTicker.Stop()
-		for {
-			select {
-			case <-s.stopCh:
-				return
-			case <-ticker.C:
-				s.coord.expireAll(context.Background())
-			case <-cleanupTicker.C:
-				const changeRetention = 24 * time.Hour
-				if err := s.CleanupChanges(context.Background(), time.Now().Add(-changeRetention)); err != nil {
-					log.Warnf("cleanup changes err: %s", err.Error())
+// StartSweeper 启动后台过期清理任务（节点在线记录、执行中进程、会话、过期锁与变更记录）。
+// 该任务幂等且应仅由 web 进程调用，避免每个 node 进程重复执行。
+func (s *SQLStorage) StartSweeper() {
+	s.sweeperOnce.Do(func() {
+		s.wg.Go(func() {
+			ticker := time.NewTicker(sweeperInterval)
+			defer ticker.Stop()
+			cleanupTicker := time.NewTicker(changeCleanupInterval)
+			defer cleanupTicker.Stop()
+			for {
+				select {
+				case <-s.stopCh:
+					return
+				case <-ticker.C:
+					s.coord.expireAll(context.Background())
+				case <-cleanupTicker.C:
+					if err := s.CleanupChanges(context.Background(), time.Now().Add(-changeRetention)); err != nil {
+						log.Warnf("cleanup changes err: %s", err.Error())
+					}
 				}
 			}
-		}
+		})
 	})
 }
 
@@ -295,7 +344,12 @@ func marshalChangePayload(payload any) (string, error) {
 }
 
 func (s *SQLStorage) ensureSerializationLocks(ctx context.Context) error {
-	for _, key := range []string{sqlSerializeChanges, sqlSerializeJobLatestLog} {
+	if _, err := s.client.JobLock.Delete().
+		Where(joblock.LockKeyEQ(legacyJobLatestLogLock)).
+		Exec(ctx); err != nil {
+		return err
+	}
+	for _, key := range []string{sqlSerializeChanges} {
 		_, err := s.client.JobLock.Query().Where(joblock.LockKeyEQ(key)).Only(ctx)
 		if err == nil {
 			continue

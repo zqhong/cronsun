@@ -156,7 +156,7 @@ func (JobLatestLog) Fields() []ent.Field {
 func (JobLatestLog) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("log_id").Unique(),
-		index.Fields("node_id", "hostname", "ip", "job_id", "job_group"),
+		index.Fields("node_id", "job_group", "job_id").Unique(),
 		index.Fields("begin_time"),
 		index.Fields("job_id"),
 	}

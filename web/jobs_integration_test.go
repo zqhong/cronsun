@@ -464,3 +464,39 @@ func TestIntegrationExecutingJobs(t *testing.T) {
 		admin.delete("/v1/job/executing?pid=101&job=j1&group=g1&node=node1"),
 		http.StatusOK, "Killing process")
 }
+
+func TestIntegrationJobUpdateVersionConflict(t *testing.T) {
+	resetTestState(t)
+	admin := loginAdmin(t)
+
+	body := map[string]any{
+		"name":  "conflict job",
+		"group": "g1",
+		"cmd":   "echo v1",
+		"rules": []map[string]any{{"timer": "0 0 * * *"}},
+	}
+	expectNull(t, admin.put("/v1/job", body), http.StatusCreated)
+
+	r := admin.get("/v1/jobs")
+	r.expect(t, http.StatusOK)
+	var list []jobListItem
+	decodeJSON(t, r, &list)
+	require.Len(t, list, 1)
+	created := list[0]
+	require.Equal(t, int64(1), created.Version)
+
+	update := jobPayload{
+		Job: cronsun.Job{
+			ID:      created.ID,
+			Name:    "conflict job v2",
+			Group:   "g1",
+			Command: "echo v2",
+			Rules:   []*cronsun.JobRule{{ID: created.Rules[0].ID, Timer: "0 0 * * *"}},
+			Version: created.Version,
+		},
+	}
+	expectNull(t, admin.put("/v1/job", update), http.StatusOK)
+
+	// 使用过期版本更新应返回 409 Conflict
+	expectJSONContains(t, admin.put("/v1/job", update), http.StatusConflict, cronsun.ErrValueMayChanged.Error())
+}

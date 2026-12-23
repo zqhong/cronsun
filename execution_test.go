@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -139,6 +140,42 @@ func TestJobRun(t *testing.T) {
 	})
 }
 
+func TestJobRunBoundedOutput(t *testing.T) {
+	setupExecConfig(t)
+
+	t.Run("truncates oversized output", func(t *testing.T) {
+		records := stubJobLog(t)
+		job := newExecJob("sh -c 'yes x | head -c 2000000'")
+		job.Timeout = 10
+
+		require.True(t, job.Run())
+		require.Len(t, *records, 1)
+		rec := (*records)[0]
+		assert.True(t, rec.success)
+		assert.LessOrEqual(t, len(rec.msg), maxJobOutputBytes+128)
+		assert.Contains(t, rec.msg, "truncated")
+	})
+
+	t.Run("limited buffer keeps prefix and marks truncation", func(t *testing.T) {
+		b := newLimitedBuffer(5)
+		n, err := b.Write([]byte("abc"))
+		require.NoError(t, err)
+		assert.Equal(t, 3, n)
+		n, err = b.Write([]byte("defgh"))
+		require.NoError(t, err)
+		assert.Equal(t, 5, n)
+		out := b.String()
+		assert.True(t, strings.HasPrefix(out, "abcde"))
+		assert.Contains(t, out, "truncated")
+	})
+
+	t.Run("limited buffer passes through short output", func(t *testing.T) {
+		b := newLimitedBuffer(16)
+		_, _ = b.Write([]byte("hello"))
+		assert.Equal(t, "hello", b.String())
+	})
+}
+
 func TestJobRunWithRecovery(t *testing.T) {
 	setupExecConfig(t)
 
@@ -165,18 +202,24 @@ func TestJobRunWithRecovery(t *testing.T) {
 type fakeLock struct {
 	mu sync.Mutex
 
-	key          string
-	ttl          time.Duration
-	keepAlives   int
-	keepAliveErr error
-	unlockCalls  int
-	unlockErr    error
+	key           string
+	ttl           time.Duration
+	keepAlives    int
+	keepAliveErr  error
+	keepAliveErrs []error
+	unlockCalls   int
+	unlockErr     error
 }
 
 func (l *fakeLock) KeepAlive(ctx context.Context) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.keepAlives++
+	if len(l.keepAliveErrs) > 0 {
+		err := l.keepAliveErrs[0]
+		l.keepAliveErrs = l.keepAliveErrs[1:]
+		return err
+	}
 	return l.keepAliveErr
 }
 
@@ -486,6 +529,26 @@ func TestCmdRun(t *testing.T) {
 		assert.Equal(t, 0, lock.keepAlives)
 	})
 
+	t.Run("alone job aborts when lock is lost", func(t *testing.T) {
+		records := stubJobLog(t)
+		coord := newFakeLockCoordinator()
+		coord.keepAliveErr = ErrLockLost
+		installFakeCoordinator(t, coord)
+
+		job := newExecJob("sleep 5")
+		cmd := newLockedCmd(t, job, KindAlone)
+
+		start := time.Now()
+		cmd.Run()
+		assert.Less(t, time.Since(start), 4*time.Second)
+
+		require.Len(t, *records, 1)
+		assert.False(t, (*records)[0].success)
+		assert.Contains(t, (*records)[0].msg, ErrLockLost.Error())
+		lock := coord.firstLock(t)
+		assert.Equal(t, 1, lock.unlockCalls)
+	})
+
 	t.Run("unlock error does not affect job result", func(t *testing.T) {
 		records := stubJobLog(t)
 		coord := newFakeLockCoordinator()
@@ -534,13 +597,83 @@ func TestLockerKeepAlive(t *testing.T) {
 		lk.timer.Stop()
 	})
 
-	t.Run("returns on keep alive error", func(t *testing.T) {
-		lock := &fakeLock{key: "job1", keepAliveErr: errors.New("lease expired")}
+	t.Run("retries transient error instead of giving up", func(t *testing.T) {
+		lock := &fakeLock{key: "job1", keepAliveErrs: []error{errors.New("db timeout")}}
 		lk := &locker{
 			kind:  KindAlone,
 			ttl:   1,
 			lock:  lock,
 			timer: time.NewTimer(500 * time.Millisecond),
+			done:  make(chan struct{}),
+			lost:  make(chan struct{}),
+		}
+		finished := make(chan struct{})
+		go func() {
+			lk.keepAlive()
+			close(finished)
+		}()
+
+		require.Eventually(t, func() bool {
+			lock.mu.Lock()
+			defer lock.mu.Unlock()
+			return lock.keepAlives >= 2
+		}, 3*time.Second, 10*time.Millisecond)
+
+		close(lk.done)
+		select {
+		case <-finished:
+		case <-time.After(3 * time.Second):
+			t.Fatal("keepAlive did not stop after done closed")
+		}
+		select {
+		case <-lk.lost:
+			t.Fatal("transient error should not mark lock lost")
+		default:
+		}
+		lk.timer.Stop()
+	})
+
+	t.Run("marks lock lost when the lease is gone", func(t *testing.T) {
+		lock := &fakeLock{key: "job1", keepAliveErr: ErrLockLost}
+		lk := &locker{
+			kind:  KindAlone,
+			ttl:   1,
+			lock:  lock,
+			timer: time.NewTimer(200 * time.Millisecond),
+			done:  make(chan struct{}),
+			lost:  make(chan struct{}),
+		}
+		finished := make(chan struct{})
+		go func() {
+			lk.keepAlive()
+			close(finished)
+		}()
+
+		select {
+		case <-finished:
+		case <-time.After(3 * time.Second):
+			t.Fatal("keepAlive did not return after lock lost")
+		}
+		lk.timer.Stop()
+		close(lk.done)
+
+		select {
+		case <-lk.lost:
+		default:
+			t.Fatal("lost channel should be closed")
+		}
+		lock.mu.Lock()
+		defer lock.mu.Unlock()
+		assert.Equal(t, 1, lock.keepAlives)
+	})
+
+	t.Run("gives up once ttl has elapsed without refresh", func(t *testing.T) {
+		lock := &fakeLock{key: "job1", keepAliveErr: errors.New("db timeout")}
+		lk := &locker{
+			kind:  KindAlone,
+			ttl:   1,
+			lock:  lock,
+			timer: time.NewTimer(100 * time.Millisecond),
 			done:  make(chan struct{}),
 		}
 		finished := make(chan struct{})
@@ -552,14 +685,14 @@ func TestLockerKeepAlive(t *testing.T) {
 		select {
 		case <-finished:
 		case <-time.After(3 * time.Second):
-			t.Fatal("keepAlive did not return after error")
+			t.Fatal("keepAlive did not give up after ttl")
 		}
 		lk.timer.Stop()
 		close(lk.done)
 
 		lock.mu.Lock()
 		defer lock.mu.Unlock()
-		assert.Equal(t, 1, lock.keepAlives)
+		assert.GreaterOrEqual(t, lock.keepAlives, 2)
 	})
 }
 

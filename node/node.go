@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -238,7 +239,7 @@ func (n *Node) stopped() bool {
 
 // 断网掉线重新注册
 func (n *Node) keepAlive() {
-	duration := time.Duration(n.ttl) * time.Second
+	duration := cronsun.HeartbeatInterval(n.ttl)
 	timer := time.NewTimer(duration)
 	defer timer.Stop()
 	for {
@@ -325,22 +326,32 @@ func (n *Node) addJob(job *cronsun.Job, notice bool) {
 
 func (n *Node) delJob(id string) {
 	n.delIDs[id] = true
-	job, ok := n.jobs[id]
-	// 之前此任务没有在当前结点执行
-	if !ok {
-		return
+	if job, ok := n.jobs[id]; ok {
+		delete(n.jobs, id)
+		n.delCmdsForJob(id)
+		n.link.delJob(job)
 	}
+	// 清理任务未在本节点执行时遗留的链接，避免分组变更时出现脏数据。
+	n.delJobID(id)
+}
 
-	delete(n.jobs, id)
-	n.link.delJob(job)
-
-	cmds := job.Cmds(n.ID, n.groups)
-	if len(cmds) == 0 {
-		return
+func (n *Node) delCmdsForJob(id string) {
+	var stale []*cronsun.Cmd
+	for _, cmd := range n.cmds {
+		if cmd.Job != nil && cmd.Job.ID == id {
+			stale = append(stale, cmd)
+		}
 	}
-
-	for _, cmd := range cmds {
+	for _, cmd := range stale {
 		n.delCmd(cmd)
+	}
+}
+
+func (n *Node) removeJobRuntime(id string, job *cronsun.Job) {
+	delete(n.jobs, id)
+	n.delCmdsForJob(id)
+	if job != nil {
+		n.link.delJob(job)
 	}
 }
 
@@ -815,6 +826,128 @@ func (n *Node) consumeCsctl(rch <-chan cronsun.CsctlEvent) {
 	}
 }
 
+var (
+	nodeReconcileInterval = 60 * time.Second
+	nodeStopTimeout       = 30 * time.Second
+)
+
+func (n *Node) reconcileLoop() {
+	ticker := time.NewTicker(nodeReconcileInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-n.done:
+			return
+		case <-n.nodeContext().Done():
+			return
+		case <-ticker.C:
+			if err := n.reconcile(); err != nil {
+				log.Warnf("%s reconcile err: %s", n.String(), err.Error())
+			}
+		}
+	}
+}
+
+// reconcile 以数据库为准全量对账本节点的分组、任务与定时命令，
+// 修复 watcher 漏事件或事件过期后内存调度表与存储不一致的问题。
+func (n *Node) reconcile() error {
+	repo := n.repository()
+	if repo == nil || repo.Groups == nil || repo.Jobs == nil {
+		return cronsun.ErrNotInitialized
+	}
+
+	// 持锁读取并应用快照，避免与 watcher 事件交错导致旧快照覆盖新状态；
+	// 期间 watcher 事件在通道中排队，释放锁后按顺序应用。
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	groupList, err := repo.Groups.List(n.nodeContext())
+	if err != nil {
+		return err
+	}
+	rawJobs, err := repo.Jobs.List(n.nodeContext(), "")
+	if err != nil {
+		return err
+	}
+
+	desiredGroups := make(map[string]*cronsun.Group, len(groupList))
+	for _, g := range groupList {
+		if g != nil {
+			desiredGroups[g.ID] = g
+		}
+	}
+	desiredJobs := make(map[string]*cronsun.Job, len(rawJobs))
+	for _, job := range rawJobs {
+		if job == nil {
+			continue
+		}
+		if err := job.Valid(); err != nil {
+			log.Warnf("job[%s/%s] is invalid: %s", job.Group, job.ID, err.Error())
+			continue
+		}
+		job.Normalize()
+		desiredJobs[job.ID] = job
+	}
+
+	// 1. 同步分组
+	for id := range n.groups {
+		if _, ok := desiredGroups[id]; !ok {
+			n.delGroup(id)
+		}
+	}
+	for id, g := range desiredGroups {
+		old, ok := n.groups[id]
+		if !ok {
+			n.groupAddNode(g)
+			continue
+		}
+		if old.Version != g.Version || !sameGroup(old, g) {
+			n.modGroup(g)
+		}
+	}
+
+	// 2. 移除本地已删除或不再调度到本节点的任务
+	for id, existing := range n.jobs {
+		job, ok := desiredJobs[id]
+		if !ok {
+			n.delJob(id)
+			continue
+		}
+		if !job.IsRunOn(n.ID, n.groups) {
+			n.removeJobRuntime(id, existing)
+		}
+	}
+
+	// 3. 补齐新增或版本变化的任务
+	for id, job := range desiredJobs {
+		if existing, ok := n.jobs[id]; ok {
+			if !job.IsRunOn(n.ID, n.groups) {
+				continue
+			}
+			if existing.Version == job.Version {
+				continue
+			}
+			job.Init(n.ID, n.Hostname, n.IP)
+			n.modJob(job)
+			continue
+		}
+		job.Init(n.ID, n.Hostname, n.IP)
+		n.addJob(job, false)
+	}
+
+	// 4. 以全量任务重建分组链接，清理陈旧条目
+	rebuilt := newLink(len(desiredJobs))
+	for _, job := range desiredJobs {
+		rebuilt.addJob(job)
+	}
+	n.link = rebuilt
+	return nil
+}
+
+func sameGroup(a, b *cronsun.Group) bool {
+	return a.ID == b.ID && a.Name == b.Name && slices.Equal(a.NodeIDs, b.NodeIDs)
+}
+
 // Run 启动服务
 func (n *Node) Run() (err error) {
 	n.aliveWG.Go(n.keepAlive)
@@ -837,12 +970,23 @@ func (n *Node) Run() (err error) {
 
 	n.Alived, n.Version, n.UpTime = true, cronsun.Version, time.Now()
 	n.syncNode()
+	n.aliveWG.Go(n.reconcileLoop)
 	return
 }
 
 // 停止服务
 func (n *Node) Stop(i any) {
 	n.stopOnce.Do(func() {
+		// 先停止调度新任务，并在有限时间内等待已启动的任务收尾。
+		if n.Cron != nil {
+			stopCtx := n.Cron.Stop()
+			select {
+			case <-stopCtx.Done():
+			case <-time.After(nodeStopTimeout):
+				log.Warnf("%s stop timeout after %s, running jobs remain", n.String(), nodeStopTimeout)
+			}
+		}
+
 		n.Alived, n.DownTime = false, time.Now()
 		n.syncNode()
 
@@ -852,16 +996,13 @@ func (n *Node) Stop(i any) {
 		if n.cancel != nil {
 			n.cancel()
 		}
-		// 等待 keepAlive 退出，避免停止过程中被重新写回在线状态。
+		// 等待 keepAlive 与对账协程退出，避免停止过程中被重新写回在线状态。
 		n.aliveWG.Wait()
 
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if coord := n.coordinator(); coord != nil {
 			_ = coord.DeleteNodePresence(cleanupCtx, n.ID)
-		}
-		if n.Cron != nil {
-			n.Cron.Stop()
 		}
 		n.removePIDFile()
 	})

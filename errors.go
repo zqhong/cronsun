@@ -7,6 +7,7 @@ var (
 	ErrInvalidID       = errors.New("invalid record id")
 	ErrValueMayChanged = errors.New("the value has been changed by others on this time")
 	ErrNotInitialized  = errors.New("storage or coordinator is not initialized")
+	ErrLockLost        = errors.New("job lock lost")
 
 	ErrEmptyJobName        = errors.New("name of job is empty")
 	ErrEmptyJobCommand     = errors.New("command of job is empty")

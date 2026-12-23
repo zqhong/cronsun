@@ -76,3 +76,10 @@ func TestCmdArgumentParser(t *testing.T) {
 		So(args[0], ShouldEqual, " ")
 	})
 }
+
+func TestParseCmdArgumentsTabSeparator(t *testing.T) {
+	args := ParseCmdArguments("echo\thello\tworld")
+	if len(args) != 3 || args[0] != "echo" || args[1] != "hello" || args[2] != "world" {
+		t.Fatalf("unexpected args: %#v", args)
+	}
+}

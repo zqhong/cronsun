@@ -26,7 +26,47 @@ import (
 
 const (
 	DefaultJobGroup = "default"
+
+	// maxJobOutputBytes 限制单次任务收集的 stdout/stderr 大小，避免异常输出拖垮节点进程或写库失败。
+	maxJobOutputBytes = 1 << 20
 )
+
+// limitedBuffer 只保留前 limit 字节输出，超长部分丢弃并追加截断标记。
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.limit > 0 {
+		rem := b.limit - b.buf.Len()
+		if rem > 0 {
+			if len(p) > rem {
+				b.buf.Write(p[:rem])
+				b.truncated = true
+			} else {
+				b.buf.Write(p)
+			}
+		} else if len(p) > 0 {
+			b.truncated = true
+		}
+	} else {
+		b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	if !b.truncated {
+		return b.buf.String()
+	}
+	return b.buf.String() + "\n...[output truncated, exceeded " + strconv.Itoa(b.limit) + " bytes]"
+}
 
 const (
 	KindCommon   = iota
@@ -138,16 +178,31 @@ type JobRule struct {
 
 // 任务锁
 type locker struct {
-	kind  int
-	ttl   int64
-	lock  Lock
-	timer *time.Timer
-	done  chan struct{}
+	kind     int
+	ttl      int64
+	lock     Lock
+	timer    *time.Timer
+	done     chan struct{}
+	lost     chan struct{}
+	lostOnce sync.Once
+	wg       sync.WaitGroup
+}
+
+func (l *locker) markLost() {
+	if l.lost == nil {
+		return
+	}
+	l.lostOnce.Do(func() {
+		close(l.lost)
+	})
 }
 
 func (l *locker) keepAlive() {
-	duration := time.Duration(l.ttl)*time.Second - 500*time.Millisecond
-	ctx := context.Background()
+	ttl := time.Duration(l.ttl) * time.Second
+	interval := max(ttl/2, 100*time.Millisecond)
+	retry := max(interval/4, 50*time.Millisecond)
+	deadline := time.Now().Add(ttl)
+	callTimeout := min(ttl, 5*time.Second)
 	for {
 		select {
 		case <-l.done:
@@ -156,11 +211,30 @@ func (l *locker) keepAlive() {
 			if l.lock == nil {
 				return
 			}
-			if err := l.lock.KeepAlive(ctx); err != nil {
-				log.Warnf("lock keep alive err: %s", err.Error())
+			ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+			err := l.lock.KeepAlive(ctx)
+			cancel()
+			if err == nil {
+				deadline = time.Now().Add(ttl)
+				l.timer.Reset(interval)
+				continue
+			}
+			log.Warnf("lock keep alive err: %s", err.Error())
+			if errors.Is(err, ErrLockLost) {
+				l.markLost()
 				return
 			}
-			l.timer.Reset(duration)
+			now := time.Now()
+			if !now.Before(deadline) {
+				log.Warnf("job lock expired after keep alive failures, ttl=%s", ttl)
+				l.markLost()
+				return
+			}
+			wait := retry
+			if rem := deadline.Sub(now); rem < wait {
+				wait = rem
+			}
+			l.timer.Reset(wait)
 		}
 	}
 }
@@ -174,6 +248,7 @@ func (l *locker) unlock() {
 	if l.timer != nil {
 		l.timer.Stop()
 	}
+	l.wg.Wait()
 	if l.lock != nil {
 		if err := l.lock.Unlock(context.Background()); err != nil {
 			log.Warnf("unlock err: %s", err.Error())
@@ -218,26 +293,48 @@ func (c *Cmd) run() {
 	}
 	defer c.unlimit()
 
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+
 	if c.Kind != KindCommon {
 		lk := c.lock()
 		if lk == nil {
 			return
 		}
+		if lk.lost != nil {
+			go func() {
+				select {
+				case <-lk.lost:
+					// 单机任务锁丢失后中止当前执行，避免与其他节点双跑。
+					cancel(ErrLockLost)
+				case <-lk.done:
+				}
+			}()
+		}
 		defer lk.unlock()
 	}
 
 	if c.Retry <= 0 {
-		c.Job.Run()
+		c.Job.run(ctx)
 		return
 	}
 
 	for i := 0; i <= c.Retry; i++ {
-		if c.Job.Run() {
+		if ctx.Err() != nil {
 			return
 		}
-
+		if c.Job.run(ctx) {
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		if c.Interval > 0 {
-			time.Sleep(time.Duration(c.Interval) * time.Second)
+			select {
+			case <-time.After(time.Duration(c.Interval) * time.Second):
+			case <-ctx.Done():
+				return
+			}
 		}
 	}
 }
@@ -313,11 +410,15 @@ func (c *Cmd) lockTTL() int64 {
 }
 
 func (c *Cmd) newLock() *locker {
-	return &locker{
+	l := &locker{
 		kind: c.Kind,
 		ttl:  c.lockTTL(),
 		done: make(chan struct{}),
 	}
+	if l.kind == KindAlone {
+		l.lost = make(chan struct{})
+	}
+	return l
 }
 
 func (c *Cmd) lock() *locker {
@@ -345,8 +446,9 @@ func (c *Cmd) lock() *locker {
 	lk.lock = lock
 	if lk.kind == KindAlone {
 		// 同步创建 timer，避免 unlock 与 keepAlive 并发访问 timer 产生竞态。
-		lk.timer = time.NewTimer(time.Duration(lk.ttl)*time.Second - 500*time.Millisecond)
-		go lk.keepAlive()
+		interval := max(time.Duration(lk.ttl)*time.Second/2, 100*time.Millisecond)
+		lk.timer = time.NewTimer(interval)
+		lk.wg.Go(lk.keepAlive)
 	}
 	return lk
 }
@@ -486,15 +588,17 @@ func (j *Job) Normalize() {
 }
 
 func (j *Job) splitCmd() {
-	ps := strings.SplitN(j.Command, " ", 2)
-	if len(ps) == 1 {
-		j.cmd = ps
+	command := strings.TrimSpace(j.Command)
+	if command == "" {
+		j.cmd = []string{""}
 		return
 	}
 
-	j.cmd = make([]string, 0, 2)
-	j.cmd = append(j.cmd, ps[0])
-	j.cmd = append(j.cmd, utils.ParseCmdArguments(ps[1])...)
+	cmd := utils.ParseCmdArguments(command)
+	if len(cmd) == 0 {
+		cmd = []string{command}
+	}
+	j.cmd = cmd
 }
 
 func (j *Job) String() string {
@@ -527,12 +631,24 @@ func (j *Job) GetNextRunTime() time.Time {
 
 // Run 执行任务
 func (j *Job) Run() bool {
+	return j.run(context.Background())
+}
+
+//nolint:contextcheck // 失败通知与进程状态默认使用后台上下文持久化，不能随任务取消而丢失
+func (j *Job) run(parent context.Context) bool {
 	var (
 		cmd         *exec.Cmd
 		proc        *Process
 		sysProcAttr *syscall.SysProcAttr
 		err         error
 	)
+
+	ctx := parent
+	if j.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(j.Timeout)*time.Second)
+		defer cancel()
+	}
 
 	t := time.Now()
 
@@ -542,32 +658,25 @@ func (j *Job) Run() bool {
 		return false
 	}
 
-	// 超时控制
-	if j.Timeout > 0 {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(j.Timeout)*time.Second)
-		defer cancel()
-		cmd = exec.CommandContext(ctx, j.cmd[0], j.cmd[1:]...) //nolint:gosec // 执行定时任务命令是该服务的核心功能
-		cmd.Cancel = func() error {
-			if cmd.Process == nil {
-				return nil
-			}
-			// 任务以独立进程组启动，超时需杀死整个进程组避免遗留子进程。
-			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-				return err
-			}
+	cmd = exec.CommandContext(ctx, j.cmd[0], j.cmd[1:]...) //nolint:gosec // 执行定时任务命令是该服务的核心功能
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
 			return nil
 		}
-		cmd.WaitDelay = 2 * time.Second
-	} else {
-		cmd = exec.Command(j.cmd[0], j.cmd[1:]...) //nolint:gosec // 执行定时任务命令是该服务的核心功能
+		// 任务以独立进程组启动，超时或取消时需杀死整个进程组避免遗留子进程。
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
 	}
+	cmd.WaitDelay = 2 * time.Second
 
 	cmd.SysProcAttr = sysProcAttr
-	var b bytes.Buffer
-	cmd.Stdout = &b
-	cmd.Stderr = &b
+	out := newLimitedBuffer(maxJobOutputBytes)
+	cmd.Stdout = out
+	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
-		j.Fail(t, fmt.Sprintf("%s\n%s", b.String(), err.Error()))
+		j.Fail(t, fmt.Sprintf("%s\n%s", out.String(), err.Error()))
 		return false
 	}
 
@@ -582,11 +691,15 @@ func (j *Job) Run() bool {
 	defer proc.Stop()
 
 	if err := cmd.Wait(); err != nil {
-		j.Fail(t, fmt.Sprintf("%s\n%s", b.String(), err.Error()))
+		msg := fmt.Sprintf("%s\n%s", out.String(), err.Error())
+		if errors.Is(context.Cause(ctx), ErrLockLost) {
+			msg += ": " + ErrLockLost.Error()
+		}
+		j.Fail(t, msg)
 		return false
 	}
 
-	j.Success(t, b.String())
+	j.Success(t, out.String())
 	return true
 }
 
@@ -659,7 +772,8 @@ func (j *Job) Check() error {
 		}
 	}
 
-	if strings.TrimSpace(j.Command) == "" {
+	j.Command = strings.TrimSpace(j.Command)
+	if j.Command == "" {
 		return ErrEmptyJobCommand
 	}
 

@@ -61,6 +61,13 @@ func GetSQLStorage() *SQLStorage {
 	return sqlStorage
 }
 
+// StartSweeper 启动当前 SQL 存储的过期清理任务，仅 web 进程需要调用。
+func StartSweeper() {
+	if s := GetSQLStorage(); s != nil {
+		s.StartSweeper()
+	}
+}
+
 // CloseSQL 关闭当前 SQL 存储实例并清理默认仓储/协调器引用。
 func CloseSQL() error {
 	initMu.Lock()

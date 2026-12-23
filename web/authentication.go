@@ -119,9 +119,16 @@ func (a *Authentication) GetAuthSession(ctx *Context) {
 
 	if !remember {
 		if c, err := ctx.R.Cookie(web.Session.CookieName); err == nil {
-			c.MaxAge = 0
-			c.Path = "/"
-			http.SetCookie(ctx.W, c)
+			//nolint:gosec // 兼容 HTTP 部署，仅在 TLS 直连时启用 Secure
+			http.SetCookie(ctx.W, &http.Cookie{
+				Name:     web.Session.CookieName,
+				Value:    c.Value,
+				Path:     "/",
+				HttpOnly: true,
+				Secure:   ctx.R.TLS != nil,
+				SameSite: http.SameSiteLaxMode,
+				MaxAge:   0,
+			})
 		}
 	}
 

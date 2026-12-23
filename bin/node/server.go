@@ -5,6 +5,7 @@ package main
 import (
 	"flag"
 	slog "log"
+	"os"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -36,18 +37,18 @@ func main() {
 
 	if err = cronsun.Init(*confFile, true); err != nil {
 		log.Errorf(err.Error())
-		return
+		os.Exit(1)
 	}
 
 	n, err := node.NewNode(conf.Get())
 	if err != nil {
 		log.Errorf(err.Error())
-		return
+		os.Exit(1)
 	}
 
 	if err = n.Register(); err != nil {
 		log.Errorf(err.Error())
-		return
+		os.Exit(1)
 	}
 
 	if err = cronsun.StartProc(); err != nil {
@@ -56,12 +57,16 @@ func main() {
 
 	if err = n.Run(); err != nil {
 		log.Errorf(err.Error())
-		return
+		os.Exit(1)
 	}
 
 	log.Infof("cronsun %s service started, Ctrl+C or send kill sign to exit", n.String())
-	// 注册退出事件
-	_ = event.On(event.EXIT, n.Stop, conf.Exit, cronsun.Exit)
+	// 注册退出事件：先等待调度任务收尾并下线节点，再停止租约并关闭数据库。
+	_ = event.On(event.EXIT, n.Stop, conf.Exit, cronsun.Exit, func(any) {
+		if err := cronsun.CloseSQL(); err != nil {
+			log.Warnf("close sql err: %s", err.Error())
+		}
+	})
 	// 注册监听配置更新事件
 	_ = event.On(event.WAIT, cronsun.Reload)
 	// 监听退出信号

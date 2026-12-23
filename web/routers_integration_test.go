@@ -149,6 +149,10 @@ func TestIntegrationSessionAuth(t *testing.T) {
 		require.Len(t, cookies, 2)
 		assert.Contains(t, cookies[0], "Max-Age=3600")
 		assert.NotContains(t, cookies[1], "Max-Age=")
+		for i, cookie := range cookies {
+			assert.Contains(t, cookie, "HttpOnly", "cookie[%d] should keep HttpOnly", i)
+			assert.Contains(t, cookie, "SameSite=Lax", "cookie[%d] should keep SameSite", i)
+		}
 	})
 }
 

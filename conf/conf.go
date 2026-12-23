@@ -179,12 +179,19 @@ func (c *SQLConfig) Normalize() (driver, dsn string, err error) {
 	case sqlDriverMySQL:
 		driver = sqlDriverMySQL
 		dsn = strings.TrimSpace(c.DSN)
-		if dsn != "" && !strings.Contains(strings.ToLower(dsn), "parsetime=") {
+		if dsn != "" {
+			lower := strings.ToLower(dsn)
 			sep := "?"
 			if strings.Contains(dsn, "?") {
 				sep = "&"
 			}
-			dsn += sep + "parseTime=true"
+			if !strings.Contains(lower, "parsetime=") {
+				dsn += sep + "parseTime=true"
+				sep = "&"
+			}
+			if !strings.Contains(lower, "loc=") {
+				dsn += sep + "loc=Local"
+			}
 		}
 		if dsn == "" {
 			host := strings.TrimSpace(c.Host)

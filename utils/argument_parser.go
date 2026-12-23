@@ -79,9 +79,13 @@ func (p *cmdArgumentParser) next() {
 	p.i++
 }
 
+func isArgSpace(c byte) bool {
+	return c == ' ' || c == '\t'
+}
+
 func (p *cmdArgumentParser) detectStartToken() {
 	c := p.s[p.i]
-	if c == ' ' {
+	if isArgSpace(c) {
 		return
 	}
 
@@ -123,7 +127,7 @@ func (p *cmdArgumentParser) detectEnd() (detected bool) {
 	c := p.s[p.i]
 
 	if p.startToken == 0 {
-		if c == ' ' && !p.shouldEscape {
+		if isArgSpace(c) && !p.shouldEscape {
 			p.state = stateArgumentEnd
 			p.previous()
 			return true

@@ -2,6 +2,7 @@ package cronsun
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -10,12 +11,15 @@ import (
 
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/ent/joblock"
+	"github.com/shunfei/cronsun/ent/nodepresence"
 )
 
 func newTestSQLStorage(t *testing.T) *SQLStorage {
 	t.Helper()
 	s, err := OpenSQL(&conf.SQLConfig{Driver: "sqlite3", DSN: ":memory:"})
 	require.NoError(t, err)
+	// 测试中缩短轮询间隔，避免等待默认的 500ms 生产周期。
+	s.coord.pollInterval = 50 * time.Millisecond
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	return s
 }
@@ -255,12 +259,14 @@ func TestSQLJobLogStore(t *testing.T) {
 
 	latest, total, err := repo.JobLogs.ListLatest(ctx, JobLogFilter{}, LogListOptions{Order: SortDesc})
 	require.NoError(t, err)
-	assert.Equal(t, 3, total)
-	require.Len(t, latest, 3)
+	// 最新日志按 (node_id, job_group, job_id) 唯一：l1 与 l3 同节点同任务，只保留最新一行。
+	assert.Equal(t, 2, total)
+	require.Len(t, latest, 2)
 	assert.Empty(t, latest[0].Command)
 	assert.Empty(t, latest[0].Output)
 	assert.Equal(t, l3.ID, latest[0].RefLogID)
 	assert.Equal(t, l3.ID, latest[0].ID)
+	assert.Equal(t, l2.ID, latest[1].RefLogID)
 
 	m, err := repo.JobLogs.LatestByJobIDs(ctx, []string{"job-a", "job-b"})
 	require.NoError(t, err)
@@ -520,6 +526,7 @@ func TestSQLOnceCsctlNoticesWatch(t *testing.T) {
 
 func TestSQLNodePresenceLeaseAndWatch(t *testing.T) {
 	s := newTestSQLStorage(t)
+	s.StartSweeper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	coord := s.Coordinator()
@@ -604,6 +611,7 @@ func TestSQLNodePresenceLeaseAndWatch(t *testing.T) {
 
 func TestSQLProcsAndLease(t *testing.T) {
 	s := newTestSQLStorage(t)
+	s.StartSweeper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	coord := s.Coordinator()
@@ -854,22 +862,25 @@ func TestSQLResetKeepsSerializationLocks(t *testing.T) {
 	s := newTestSQLStorage(t)
 	ctx := context.Background()
 
-	require.NoError(t, s.backend.client.JobLock.Create().
-		SetLockKey("/user/lock").
-		SetOwner("user").
-		SetExpireAt(time.Now()).
-		Exec(ctx))
+	for _, key := range []string{"/user/lock", "__cronsun_internal_job_latest_log"} {
+		_, err := s.backend.client.JobLock.Create().
+			SetLockKey(key).
+			SetOwner("user").
+			SetExpireAt(time.Now()).
+			Save(ctx)
+		require.NoError(t, err)
+	}
 
 	require.NoError(t, s.Reset(ctx))
 
-	for _, key := range []string{sqlSerializeChanges, sqlSerializeJobLatestLog} {
+	exists, err := s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ(sqlSerializeChanges)).Exist(ctx)
+	require.NoError(t, err)
+	assert.True(t, exists, "internal changes lock should survive Reset")
+	for _, key := range []string{"/user/lock", "__cronsun_internal_job_latest_log"} {
 		exists, err := s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ(key)).Exist(ctx)
 		require.NoError(t, err)
-		assert.True(t, exists, "internal lock %q should survive Reset", key)
+		assert.False(t, exists, "lock %q should be removed by Reset", key)
 	}
-	exists, err := s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ("/user/lock")).Exist(ctx)
-	require.NoError(t, err)
-	assert.False(t, exists)
 }
 
 func TestSQLJobStoreMoveSameGroupChecksVersion(t *testing.T) {
@@ -913,4 +924,179 @@ func TestSQLSessionStoreTouch(t *testing.T) {
 	assert.False(t, ok)
 	_, err = store.Get(ctx, "/sess/a")
 	assert.ErrorIs(t, err, ErrNotFound)
+}
+
+func TestSQLJobLatestLogUniquePerNodeJob(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Millisecond)
+
+	mk := func(logID, host, ip string) error {
+		_, err := s.Client().JobLatestLog.Create().
+			SetLogID(logID).
+			SetRefLogID(logID).
+			SetJobID("j1").
+			SetJobGroup("g1").
+			SetNodeID("n1").
+			SetHostname(host).
+			SetIP(ip).
+			SetBeginTime(now).
+			SetEndTime(now).
+			Save(ctx)
+		return err
+	}
+
+	require.NoError(t, mk("log-1", "host-a", "10.0.0.1"))
+	err := mk("log-2", "host-b", "10.0.0.2")
+	require.Error(t, err, "same node/job/group must violate unique index")
+	assert.True(t, isUniqueViolation(err), "expected unique violation, got %v", err)
+}
+
+func TestSQLJobLogStoreCleanupRemovesLatestAndOrphans(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	repo := s.Repository()
+	now := time.Now().Truncate(time.Millisecond)
+
+	// 已存在任务及其最新日志
+	require.NoError(t, repo.Jobs.Put(ctx, &Job{ID: "j1", Name: "j1", Group: "g1", Command: "true"}))
+	oldLog := &JobLog{
+		JobID: "j1", JobGroup: "g1", Name: "j1", Node: "n1",
+		Hostname: "h1", IP: "10.0.0.1", Success: true,
+		BeginTime: now.Add(-48 * time.Hour), EndTime: now.Add(-48*time.Hour + time.Minute),
+	}
+	freshLog := &JobLog{
+		JobID: "j1", JobGroup: "g1", Name: "j1", Node: "n1",
+		Hostname: "h1", IP: "10.0.0.1", Success: true,
+		BeginTime: now, EndTime: now.Add(time.Minute),
+	}
+	require.NoError(t, repo.JobLogs.Create(ctx, oldLog))
+	require.NoError(t, repo.JobLogs.Create(ctx, freshLog))
+
+	// 任务已删除但遗留的最新日志（模拟历史脏数据）
+	_, err := s.Client().JobLatestLog.Create().
+		SetLogID("orphan-log").SetRefLogID("orphan-log").
+		SetJobID("missing").SetJobGroup("g1").SetNodeID("n1").
+		SetBeginTime(now).SetEndTime(now.Add(time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.JobLogs.Cleanup(ctx, now, 24*time.Hour))
+
+	latest, total, err := repo.JobLogs.ListLatest(ctx, JobLogFilter{}, LogListOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	require.Len(t, latest, 1)
+	assert.Equal(t, freshLog.ID, latest[0].RefLogID)
+	assert.Equal(t, "j1", latest[0].JobID)
+
+	// 删除任务时应同步清理其最新日志
+	require.NoError(t, repo.Jobs.Delete(ctx, "g1", "j1"))
+	_, total, err = repo.JobLogs.ListLatest(ctx, JobLogFilter{}, LogListOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, total)
+}
+
+func TestSQLDedupeJobLatestLogs(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite3", ":memory:")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	// 表不存在时应直接返回成功
+	require.NoError(t, dedupeJobLatestLogs(ctx, db))
+
+	_, err = db.ExecContext(ctx, `CREATE TABLE job_latest_logs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		node_id TEXT, job_group TEXT, job_id TEXT, log_id TEXT
+	)`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO job_latest_logs (node_id, job_group, job_id, log_id) VALUES
+		('n1', 'g1', 'j1', 'old-1'),
+		('n1', 'g1', 'j1', 'old-2'),
+		('n1', 'g1', 'j1', 'keep'),
+		('n2', 'g1', 'j1', 'other-node')`)
+	require.NoError(t, err)
+
+	require.NoError(t, dedupeJobLatestLogs(ctx, db))
+
+	var count, keepCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM job_latest_logs`).Scan(&count))
+	assert.Equal(t, 2, count)
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM job_latest_logs WHERE node_id='n1' AND log_id='keep'`).Scan(&keepCount))
+	assert.Equal(t, 1, keepCount)
+}
+
+func TestSQLSweeperRunsOnlyWhenStarted(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	_, err := s.Client().NodePresence.Create().
+		SetNodeID("n-expired").
+		SetPid("1").
+		SetExpireAt(now.Add(-time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// OpenSQL 不再自动启动 sweeper，node 进程不承担全局清理。
+	time.Sleep(300 * time.Millisecond)
+	exists, err := s.Client().NodePresence.Query().Where(nodepresence.NodeIDEQ("n-expired")).Exist(ctx)
+	require.NoError(t, err)
+	assert.True(t, exists, "sweeper should not run before StartSweeper")
+
+	s.StartSweeper()
+	require.Eventually(t, func() bool {
+		exists, err := s.Client().NodePresence.Query().Where(nodepresence.NodeIDEQ("n-expired")).Exist(ctx)
+		return err == nil && !exists
+	}, 6*time.Second, 50*time.Millisecond)
+}
+
+func TestSQLExpirePresenceDetachesOwner(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	coord, ok := s.Coordinator().(*sqlCoordinator)
+	require.True(t, ok)
+	lease, err := coord.GrantLease(ctx, time.Minute)
+	require.NoError(t, err)
+	require.NoError(t, coord.PutNodePresence(ctx, "n-old", "123", lease))
+
+	_, err = s.DB().ExecContext(ctx, "UPDATE node_presences SET expire_at = ? WHERE node_id = ?",
+		time.Now().Add(-time.Minute), "n-old")
+	require.NoError(t, err)
+
+	coord.expireAll(ctx)
+
+	managed, ok := lease.(*sqlLease)
+	require.True(t, ok)
+	assert.Empty(t, coord.ownedPresenceKeys(managed))
+}
+
+func TestSQLWatchStartsFromCurrentRevision(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	job := &Job{ID: "j1", Name: "before", Group: "g1", Command: "echo", Rules: []*JobRule{{ID: "r1", Timer: "* * * * * *"}}}
+	require.NoError(t, s.Repository().Jobs.Put(ctx, job))
+
+	ch, err := s.Coordinator().WatchJobs(ctx)
+	require.NoError(t, err)
+
+	select {
+	case ev := <-ch:
+		t.Fatalf("unexpected historical event: %+v", ev)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	job.Name = "after"
+	require.NoError(t, s.Repository().Jobs.Put(ctx, job))
+	select {
+	case ev := <-ch:
+		require.NotNil(t, ev.Job)
+		assert.Equal(t, "after", ev.Job.Name)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timeout waiting job modify event")
+	}
 }

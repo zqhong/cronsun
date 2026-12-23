@@ -58,7 +58,7 @@ func (j *Job) ChangeJobStatus(ctx *Context) {
 	vars := mux.Vars(ctx.R)
 	job, err = j.updateJobStatus(vars["group"], vars["id"], job.Pause)
 	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		outJSONWithCode(ctx.W, updateJobErrorStatus(err), err.Error())
 		return
 	}
 
@@ -176,11 +176,18 @@ func (j *Job) UpdateJob(ctx *Context) {
 		err = repo.Jobs.Put(context.Background(), job.Job)
 	}
 	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		outJSONWithCode(ctx.W, updateJobErrorStatus(err), err.Error())
 		return
 	}
 
 	outJSONWithCode(ctx.W, successCode, nil)
+}
+
+func updateJobErrorStatus(err error) int {
+	if errors.Is(err, cronsun.ErrValueMayChanged) {
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
 }
 
 func (j *Job) GetGroups(ctx *Context) {

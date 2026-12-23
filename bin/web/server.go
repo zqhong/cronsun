@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	slog "log"
 	"net"
+	"net/http"
+	"os"
 	"time"
 
-	"github.com/cockroachdb/cmux"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
@@ -37,24 +40,22 @@ func main() {
 
 	if err = cronsun.Init(*confFile, true); err != nil {
 		log.Errorf(err.Error())
-		return
+		os.Exit(1)
 	}
 	web.EnsureJobLogIndex()
+	cronsun.StartSweeper()
 	cfg := conf.Get()
 
 	l, err := net.Listen(checkNetworkProtocol(*network), cfg.Web.BindAddr)
 	if err != nil {
 		log.Errorf(err.Error())
-		return
+		os.Exit(1)
 	}
 
-	// Create a cmux.
-	m := cmux.New(l)
-	httpL := m.Match(cmux.HTTP1Fast())
 	httpServer, err := web.InitServer()
 	if err != nil {
 		log.Errorf(err.Error())
-		return
+		os.Exit(1)
 	}
 
 	if cfg.Mail.Enable {
@@ -66,7 +67,7 @@ func main() {
 			mailer, err := cronsun.NewMail(30 * time.Second)
 			if err != nil {
 				log.Errorf(err.Error())
-				return
+				os.Exit(1)
 			}
 			noticer = mailer
 		}
@@ -77,27 +78,41 @@ func main() {
 	var stopCleaner func(any)
 	if period > 0 {
 		closeChan := web.RunLogCleaner(time.Duration(period)*time.Minute, time.Duration(cfg.Web.LogCleaner.ExpirationDays)*time.Hour*24)
-		stopCleaner = func(i any) {
+		stopCleaner = func(any) {
 			close(closeChan)
 		}
 	}
 
+	serveDone := make(chan struct{})
 	go func() {
-		err := httpServer.Serve(httpL)
-		if err != nil {
-			panic(err.Error())
-		}
-	}()
-
-	go func() {
-		if err := m.Serve(); err != nil {
-			log.Errorf("cmux serve err: %s", err.Error())
+		defer close(serveDone)
+		if err := httpServer.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Errorf("http serve err: %s", err.Error())
 		}
 	}()
 
 	log.Infof("cronsun web server started on %s, Ctrl+C or send kill sign to exit", cfg.Web.BindAddr)
-	// 注册退出事件
-	_ = event.On(event.EXIT, conf.Exit, stopCleaner)
+	// 注册退出事件：先优雅关闭 HTTP 服务，再停止配置监听并关闭数据库。
+	shutdown := func(any) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := httpServer.Shutdown(ctx); err != nil {
+			log.Warnf("http server shutdown err: %s", err.Error())
+		}
+		select {
+		case <-serveDone:
+		case <-ctx.Done():
+		}
+		if stopCleaner != nil {
+			stopCleaner(nil)
+		}
+	}
+	closeSQL := func(any) {
+		if err := cronsun.CloseSQL(); err != nil {
+			log.Warnf("close sql err: %s", err.Error())
+		}
+	}
+	_ = event.On(event.EXIT, shutdown, conf.Exit, closeSQL)
 	// 监听退出信号
 	event.Wait()
 	event.Emit(event.EXIT, nil)

@@ -138,9 +138,9 @@ var (
 				Columns: []*schema.Column{JobLatestLogsColumns[1]},
 			},
 			{
-				Name:    "joblatestlog_node_id_hostname_ip_job_id_job_group",
-				Unique:  false,
-				Columns: []*schema.Column{JobLatestLogsColumns[7], JobLatestLogsColumns[8], JobLatestLogsColumns[9], JobLatestLogsColumns[3], JobLatestLogsColumns[4]},
+				Name:    "joblatestlog_node_id_job_group_job_id",
+				Unique:  true,
+				Columns: []*schema.Column{JobLatestLogsColumns[7], JobLatestLogsColumns[4], JobLatestLogsColumns[3]},
 			},
 			{
 				Name:    "joblatestlog_begin_time",

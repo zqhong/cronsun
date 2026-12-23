@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/robfig/cron/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -34,6 +35,12 @@ func (l *testLease) Revoke(ctx context.Context) error {
 	defer l.mu.Unlock()
 	l.revoked = true
 	return nil
+}
+
+func (l *testLease) keepAliveCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.keepAlive
 }
 
 type nodeTestCoordinator struct {
@@ -373,4 +380,81 @@ func TestNodeWatcherConcurrentAccess(t *testing.T) {
 		n.consumeGroups(groupsCh)
 	}()
 	wg.Wait()
+}
+
+func TestNodeStopWaitsForRunningJobs(t *testing.T) {
+	store := &testNodeStore{}
+	coord := newNodeTestCoordinator()
+	n := newTestNode()
+	n.repo = &cronsun.Repository{Nodes: store}
+	n.coord = coord
+	n.done = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	n.ctx, n.cancel = ctx, cancel
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	n.Schedule(cron.Every(time.Second), cron.FuncJob(func() {
+		close(started)
+		<-release
+	}))
+	n.Start()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("job did not start")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		n.Stop(nil)
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+		t.Fatal("Stop returned before running job finished")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(release)
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not return after running job finished")
+	}
+	assert.Equal(t, []string{"node1"}, coord.deletedPresence)
+	require.Len(t, store.nodes, 1)
+	assert.False(t, store.nodes[0].Alived)
+}
+
+func TestNodeKeepAliveIntervalAllowsMissedBeat(t *testing.T) {
+	coord := newNodeTestCoordinator()
+	n := newTestNode()
+	n.coord = coord
+	n.ttl = 3
+	n.done = make(chan struct{})
+	n.ctx = context.Background()
+	require.NoError(t, n.set())
+
+	finished := make(chan struct{})
+	go func() {
+		n.keepAlive()
+		close(finished)
+	}()
+
+	require.Eventually(t, func() bool {
+		coord.mu.Lock()
+		lease := coord.lease
+		coord.mu.Unlock()
+		return lease != nil && lease.keepAliveCount() >= 1
+	}, 2*time.Second, 50*time.Millisecond)
+
+	close(n.done)
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("keepAlive did not stop")
+	}
 }
