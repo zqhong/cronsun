@@ -65,27 +65,38 @@ var BackupCmd = &cobra.Command{
 			ea.Exitf("backup failed: %s", cronsun.ErrNotInitialized.Error())
 		}
 
-		zw := zip.NewWriter(f)
-
-		for _, target := range []struct {
-			name    string
-			entries func() ([]backupEntry, error)
-		}{
-			{name: backupKindJob, entries: func() ([]backupEntry, error) { return collectJobEntries(repo) }},
-			{name: backupKindGroup, entries: func() ([]backupEntry, error) { return collectGroupEntries(repo) }},
-		} {
-			var zf io.Writer
-			zf, err = zw.Create(target.name)
-			ea.ExitOnErr(err)
-			var entries []backupEntry
-			entries, err = target.entries()
-			ea.ExitOnErr(err)
-			ea.ExitOnErr(storeEntries(zf, entries))
-		}
-
-		err = zw.Close()
+		// 必须写回 err，使 Defer 在失败时能删除半成品备份文件。
+		err = backupRepository(f, repo)
 		ea.ExitOnErr(err)
 	},
+}
+
+// backupRepository 将全部任务与节点分组写入 zip 流。
+func backupRepository(w io.Writer, repo *cronsun.Repository) error {
+	zw := zip.NewWriter(w)
+	for _, target := range []struct {
+		name    string
+		entries func() ([]backupEntry, error)
+	}{
+		{name: backupKindJob, entries: func() ([]backupEntry, error) { return collectJobEntries(repo) }},
+		{name: backupKindGroup, entries: func() ([]backupEntry, error) { return collectGroupEntries(repo) }},
+	} {
+		zf, err := zw.Create(target.name)
+		if err != nil {
+			_ = zw.Close()
+			return err
+		}
+		entries, err := target.entries()
+		if err != nil {
+			_ = zw.Close()
+			return err
+		}
+		if err := storeEntries(zf, entries); err != nil {
+			_ = zw.Close()
+			return err
+		}
+	}
+	return zw.Close()
 }
 
 func init() {
@@ -121,8 +132,6 @@ func (ea *ExitAction) Exitf(format string, v ...any) {
 	}
 	os.Exit(1)
 }
-
-var sizeBuf = make([]byte, 2+4) // key length(uint16) + value length(uint32)
 
 type backupEntry struct {
 	key   []byte
@@ -172,6 +181,7 @@ func collectGroupEntries(repo *cronsun.Repository) ([]backupEntry, error) {
 }
 
 func storeEntries(w io.Writer, entries []backupEntry) error {
+	sizeBuf := make([]byte, 2+4) // key length(uint16) + value length(uint32)
 	for i := range entries {
 		key := entries[i].key
 		value := entries[i].value

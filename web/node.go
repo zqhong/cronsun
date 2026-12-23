@@ -12,7 +12,6 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/shunfei/cronsun"
-	"github.com/shunfei/cronsun/log"
 )
 
 type Node struct{}
@@ -53,7 +52,14 @@ func (n *Node) UpdateGroup(ctx *Context) {
 		err = repo.Groups.Put(context.Background(), &g)
 	}
 	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusBadRequest, err.Error())
+		switch {
+		case errors.Is(err, cronsun.ErrNotFound):
+			outJSONWithCode(ctx.W, http.StatusNotFound, err.Error())
+		case errors.Is(err, cronsun.ErrValueMayChanged), cronsun.IsUniqueViolation(err):
+			outJSONWithCode(ctx.W, http.StatusConflict, err.Error())
+		default:
+			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 
@@ -103,44 +109,112 @@ func (n *Node) DeleteGroup(ctx *Context) {
 		return
 	}
 
+	jobs, err := repo.Jobs.List(context.Background(), "")
+	if err != nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	// 先从任务规则中移除该分组引用，全部成功后再删除分组，避免失败时留下悬空引用。
+	for _, job := range jobs {
+		if err := removeGroupFromJob(repo, job, groupID); err != nil {
+			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
 	if err := cronsun.DeleteGroupByID(groupID); err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	jobs, err := repo.Jobs.List(context.Background(), "")
-	if err != nil {
-		errstr := fmt.Sprintf("failed to fetch jobs after deleted node group[%s]: %s", groupID, err.Error())
-		log.Errorf(errstr)
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, errstr)
-		return
-	}
+	outJSONWithCode(ctx.W, http.StatusNoContent, nil)
+}
 
-	// update rule's node group
-	for _, job := range jobs {
-		update := false
-		for j := range job.Rules {
-			var ngs []string
-			for _, gid := range job.Rules[j].GroupIDs {
+const refUpdateMaxRetries = 3
+
+func removeGroupFromJob(repo *cronsun.Repository, job *cronsun.Job, groupID string) error {
+	if job == nil {
+		return nil
+	}
+	current := job
+	for attempt := 0; ; attempt++ {
+		changed := false
+		for j := range current.Rules {
+			if current.Rules[j] == nil {
+				continue
+			}
+			old := current.Rules[j].GroupIDs
+			ngs := make([]string, 0, len(old))
+			for _, gid := range old {
 				if gid != groupID {
 					ngs = append(ngs, gid)
 				}
 			}
-			if len(ngs) != len(job.Rules[j].GroupIDs) {
-				job.Rules[j].GroupIDs = ngs
-				update = true
+			if len(ngs) != len(old) {
+				current.Rules[j].GroupIDs = ngs
+				changed = true
 			}
 		}
-
-		if update {
-			if err := repo.Jobs.Update(context.Background(), job, job.Version); err != nil {
-				log.Errorf("failed to update job[%s/%s]: %s", job.Group, job.ID, err.Error())
-				continue
-			}
+		if !changed {
+			return nil
 		}
+		err := repo.Jobs.Update(context.Background(), current, current.Version)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, cronsun.ErrValueMayChanged) && !cronsun.IsUniqueViolation(err) {
+			return err
+		}
+		if attempt+1 >= refUpdateMaxRetries {
+			return err
+		}
+		refreshed, getErr := repo.Jobs.Get(context.Background(), current.Group, current.ID)
+		if getErr != nil {
+			if errors.Is(getErr, cronsun.ErrNotFound) {
+				return nil
+			}
+			return getErr
+		}
+		current = refreshed
 	}
+}
 
-	outJSONWithCode(ctx.W, http.StatusNoContent, nil)
+func removeNodeFromGroup(repo *cronsun.Repository, group *cronsun.Group, nodeID string) error {
+	if group == nil {
+		return nil
+	}
+	current := group
+	for attempt := 0; ; attempt++ {
+		nids := make([]string, 0, len(current.NodeIDs))
+		for _, nid := range current.NodeIDs {
+			if nid != nodeID {
+				nids = append(nids, nid)
+			}
+		}
+		if len(nids) == len(current.NodeIDs) {
+			return nil
+		}
+		current.NodeIDs = nids
+		err := repo.Groups.Update(context.Background(), current, current.Version)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, cronsun.ErrValueMayChanged) && !cronsun.IsUniqueViolation(err) {
+			return err
+		}
+		if attempt+1 >= refUpdateMaxRetries {
+			return err
+		}
+		refreshed, getErr := repo.Groups.Get(context.Background(), current.ID)
+		if getErr != nil {
+			if errors.Is(getErr, cronsun.ErrNotFound) {
+				return nil
+			}
+			return getErr
+		}
+		current = refreshed
+	}
 }
 
 func (n *Node) GetNodes(ctx *Context) {
@@ -177,41 +251,32 @@ func (n *Node) DeleteNode(ctx *Context) {
 		return
 	}
 
-	if err = cronsun.RemoveNode(ip); err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// remove node from group
 	repo := cronsun.DefaultRepository()
 	if repo == nil || repo.Groups == nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
 		return
 	}
 
-	errmsg := "failed to remove node %s from groups, please remove it manually: %s"
+	// 先从分组移除节点引用，全部成功后再删除节点，避免失败时分组残留已删除节点。
 	groups, err := repo.Groups.List(context.Background())
 	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, fmt.Sprintf(errmsg, ip, err.Error()))
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
-
 	for _, g := range groups {
-		nids := make([]string, 0, len(g.NodeIDs))
-		for _, nid := range g.NodeIDs {
-			if nid != ip {
-				nids = append(nids, nid)
-			}
-		}
-		if len(nids) == len(g.NodeIDs) {
-			continue
-		}
-		g.NodeIDs = nids
-
-		if err = repo.Groups.Update(context.Background(), g, g.Version); err != nil {
-			outJSONWithCode(ctx.W, http.StatusInternalServerError, fmt.Sprintf(errmsg, ip, err.Error()))
+		if err := removeNodeFromGroup(repo, g, ip); err != nil {
+			outJSONWithCode(ctx.W, http.StatusInternalServerError, fmt.Sprintf("failed to remove node %s from groups, please remove it manually: %s", ip, err.Error()))
 			return
 		}
+	}
+
+	if err = cronsun.RemoveNode(ip); err != nil {
+		if errors.Is(err, cronsun.ErrNotFound) {
+			outJSONWithCode(ctx.W, http.StatusNotFound, err.Error())
+		} else {
+			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		}
+		return
 	}
 
 	outJSONWithCode(ctx.W, http.StatusNoContent, nil)

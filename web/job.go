@@ -112,20 +112,27 @@ func (j *Job) BatchChangeJobStatus(ctx *Context) {
 	}
 
 	var updated int
+	var failures []string
 	for i := range jobIDs {
 		id := strings.Split(jobIDs[i], "/") // [Group, ID]
 		if len(id) != 2 || id[0] == "" || id[1] == "" {
+			failures = append(failures, jobIDs[i]+" (invalid id format)")
 			continue
 		}
 
 		_, err = j.updateJobStatus(id[0], id[1], isPause)
 		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s/%s (%s)", id[0], id[1], err.Error()))
 			continue
 		}
 		updated++
 	}
 
-	outJSON(ctx.W, fmt.Sprintf("%d of %d updated.", updated, len(jobIDs)))
+	message := fmt.Sprintf("%d of %d updated.", updated, len(jobIDs))
+	if len(failures) > 0 {
+		message += " failed: " + strings.Join(failures, "; ")
+	}
+	outJSON(ctx.W, message)
 }
 
 func (j *Job) UpdateJob(ctx *Context) {
@@ -184,10 +191,14 @@ func (j *Job) UpdateJob(ctx *Context) {
 }
 
 func updateJobErrorStatus(err error) int {
-	if errors.Is(err, cronsun.ErrValueMayChanged) {
+	switch {
+	case errors.Is(err, cronsun.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, cronsun.ErrValueMayChanged), cronsun.IsUniqueViolation(err):
 		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
 	}
-	return http.StatusInternalServerError
 }
 
 func (j *Job) GetGroups(ctx *Context) {
@@ -245,21 +256,21 @@ func (j *Job) GetList(ctx *Context) {
 	}
 
 	jobList := make([]*jobStatus, 0, len(jobs))
-	jobIDs := make([]string, 0, len(jobs))
+	jobRefs := make([]cronsun.JobRef, 0, len(jobs))
 	for _, job := range jobs {
 		if node != "" && !job.IsRunOn(node, nodeGroupMap) {
 			continue
 		}
 		jobList = append(jobList, &jobStatus{Job: job})
-		jobIDs = append(jobIDs, job.ID)
+		jobRefs = append(jobRefs, cronsun.JobRef{Group: job.Group, ID: job.ID})
 	}
 
-	m, err := cronsun.GetJobLatestLogListByJobIDs(jobIDs)
+	m, err := cronsun.GetJobLatestLogListByJobs(jobRefs)
 	if err != nil {
-		log.Errorf("GetJobLatestLogListByJobIDs error: %s", err.Error())
+		log.Errorf("GetJobLatestLogListByJobs error: %s", err.Error())
 	} else {
 		for i := range jobList {
-			jobList[i].LatestStatus = m[jobList[i].ID]
+			jobList[i].LatestStatus = m[cronsun.JobRef{Group: jobList[i].Group, ID: jobList[i].ID}.Key()]
 		}
 	}
 	for i := range jobList {

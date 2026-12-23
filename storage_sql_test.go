@@ -3,6 +3,12 @@ package cronsun
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,15 +16,32 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/shunfei/cronsun/conf"
+	"github.com/shunfei/cronsun/ent/joblatestlog"
 	"github.com/shunfei/cronsun/ent/joblock"
 	"github.com/shunfei/cronsun/ent/proc"
 )
 
 func newTestSQLStorage(t *testing.T) *SQLStorage {
 	t.Helper()
-	s, err := OpenSQL(&conf.SQLConfig{Driver: "sqlite3", DSN: ":memory:"})
+	driver := strings.TrimSpace(os.Getenv("TEST_SQL_DRIVER"))
+	dsn := strings.TrimSpace(os.Getenv("TEST_SQL_DSN"))
+	if driver == "" {
+		driver, dsn = "sqlite3", ":memory:"
+	}
+	if dsn == "" {
+		if driver == "sqlite3" {
+			dsn = ":memory:"
+		} else {
+			t.Fatalf("TEST_SQL_DSN is required for driver %s", driver)
+		}
+	}
+	s, err := OpenSQL(&conf.SQLConfig{Driver: driver, DSN: dsn})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	if driver != "sqlite3" || !isSQLiteMemoryDSN(dsn) {
+		// 共享数据库每次用例前清空业务数据，避免用例互相污染。
+		require.NoError(t, s.Reset(context.Background()))
+	}
 	return s
 }
 
@@ -192,12 +215,15 @@ func TestSQLJobLogStore(t *testing.T) {
 	assert.Equal(t, l3.ID, latest[0].ID)
 	assert.Equal(t, l2.ID, latest[1].RefLogID)
 
-	m, err := repo.JobLogs.LatestByJobIDs(ctx, []string{"job-a", "job-b"})
+	m, err := repo.JobLogs.LatestByJobs(ctx, []JobRef{
+		{Group: "g1", ID: "job-a"},
+		{Group: "g1", ID: "job-b"},
+	})
 	require.NoError(t, err)
 	require.Len(t, m, 2)
-	assert.Equal(t, l3.ID, m["job-a"].RefLogID)
-	assert.Equal(t, l2.ID, m["job-b"].RefLogID)
-	assert.Empty(t, m["job-a"].Command)
+	assert.Equal(t, l3.ID, m[JobRef{Group: "g1", ID: "job-a"}.Key()].RefLogID)
+	assert.Equal(t, l2.ID, m[JobRef{Group: "g1", ID: "job-b"}.Key()].RefLogID)
+	assert.Empty(t, m[JobRef{Group: "g1", ID: "job-a"}.Key()].Command)
 
 	// 同节点同任务再次执行更新最新日志
 	l4 := &JobLog{
@@ -206,11 +232,11 @@ func TestSQLJobLogStore(t *testing.T) {
 		Success: false, BeginTime: now, EndTime: now.Add(time.Second),
 	}
 	require.NoError(t, repo.JobLogs.Create(ctx, l4))
-	m, err = repo.JobLogs.LatestByJobIDs(ctx, []string{"job-a"})
+	m, err = repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "job-a"}})
 	require.NoError(t, err)
 	require.Len(t, m, 1)
-	assert.Equal(t, l4.ID, m["job-a"].RefLogID)
-	assert.False(t, m["job-a"].Success)
+	assert.Equal(t, l4.ID, m[JobRef{Group: "g1", ID: "job-a"}.Key()].RefLogID)
+	assert.False(t, m[JobRef{Group: "g1", ID: "job-a"}.Key()].Success)
 
 	require.NoError(t, repo.JobLogs.UpdateNodeRefs(ctx, LogNodeRefUpdate{
 		OldNodeID: "n1", NewNodeID: "n1-new", Hostname: "host-new", IP: "10.0.0.9",
@@ -487,29 +513,45 @@ func TestSQLConcurrentLock(t *testing.T) {
 	coord := s.Coordinator()
 
 	const n = 8
-	results := make(chan bool, n)
+	start := make(chan struct{})
+	var (
+		wg         sync.WaitGroup
+		holders    atomic.Int32
+		maxHolders atomic.Int32
+		winners    atomic.Int32
+	)
 	for range n {
-		go func() {
+		wg.Go(func() {
+			<-start
 			lock, ok, err := coord.Acquire(ctx, "same-job", time.Minute)
 			if err != nil {
 				t.Errorf("acquire err: %v", err)
-				results <- false
 				return
 			}
-			if ok {
-				_ = lock.Unlock(ctx)
+			if !ok {
+				return
 			}
-			results <- ok
-		}()
+			winners.Add(1)
+			cur := holders.Add(1)
+			for {
+				peak := maxHolders.Load()
+				if cur <= peak || maxHolders.CompareAndSwap(peak, cur) {
+					break
+				}
+			}
+			// 持锁一段时间，让真实并发冲突有机会暴露；若互斥失效 maxHolders 会大于 1。
+			time.Sleep(30 * time.Millisecond)
+			holders.Add(-1)
+			if err := lock.Unlock(ctx); err != nil {
+				t.Errorf("unlock err: %v", err)
+			}
+		})
 	}
-	// 因为立即释放，可能多个先后成功；只需保证不出现并发同时持有。
-	winners := 0
-	for range n {
-		if <-results {
-			winners++
-		}
-	}
-	assert.GreaterOrEqual(t, winners, 1)
+	close(start)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), maxHolders.Load(), "同一 key 不允许并发同时持锁")
+	assert.GreaterOrEqual(t, winners.Load(), int32(1))
 }
 
 func TestIsSQLiteMemoryDSN(t *testing.T) {
@@ -680,12 +722,13 @@ func TestSQLInstructions(t *testing.T) {
 
 	latest, err = coord.LatestInstructionID(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, int64(3), latest)
+	require.GreaterOrEqual(t, latest, int64(3))
 
 	list, err := coord.PollInstructions(ctx, 0, 200)
 	require.NoError(t, err)
 	require.Len(t, list, 3)
-	assert.Equal(t, int64(1), list[0].ID)
+	baseID := latest - 2
+	assert.Equal(t, baseID, list[0].ID)
 	assert.Equal(t, InstructionOnce, list[0].Kind)
 	var once OnceEvent
 	require.NoError(t, json.Unmarshal([]byte(list[0].Payload), &once))
@@ -704,10 +747,10 @@ func TestSQLInstructions(t *testing.T) {
 	assert.Equal(t, "body", msg.Body)
 
 	// 按游标增量获取
-	rest, err := coord.PollInstructions(ctx, 2, 200)
+	rest, err := coord.PollInstructions(ctx, baseID+1, 200)
 	require.NoError(t, err)
 	require.Len(t, rest, 1)
-	assert.Equal(t, int64(3), rest[0].ID)
+	assert.Equal(t, baseID+2, rest[0].ID)
 
 	// 历史指令清理
 	_, err = s.Client().Instruction.Create().
@@ -774,7 +817,7 @@ func TestSQLProcsAndRefresh(t *testing.T) {
 	assert.True(t, procs[0].Killed)
 
 	// 过期清理
-	_, err = s.Client().Proc.Update().SetExpireAt(time.Now().Add(-time.Minute)).Save(ctx)
+	_, err = s.Client().Proc.Update().SetExpireAt(time.Now().Add(-time.Minute).UTC()).Save(ctx)
 	require.NoError(t, err)
 	sqlCoord, ok := coord.(*sqlCoordinator)
 	require.True(t, ok)
@@ -795,7 +838,7 @@ func TestSQLSweeperRunsOnlyWhenStarted(t *testing.T) {
 	_, err := s.Client().JobLock.Create().
 		SetLockKey("/expired/lock").
 		SetOwner("x").
-		SetExpireAt(time.Now().Add(-time.Minute)).
+		SetExpireAt(time.Now().Add(-time.Minute).UTC()).
 		Save(ctx)
 	require.NoError(t, err)
 
@@ -810,4 +853,411 @@ func TestSQLSweeperRunsOnlyWhenStarted(t *testing.T) {
 		exists, err := s.Client().JobLock.Query().Where(joblock.LockKeyEQ("/expired/lock")).Exist(ctx)
 		return err == nil && !exists
 	}, 6*time.Second, 50*time.Millisecond)
+}
+
+func TestSQLJobStoreMoveCrossGroup(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	repo := s.Repository()
+
+	rule := []*JobRule{{ID: "r1", Timer: "0 0 * * *"}}
+	job := &Job{ID: "j1", Name: "v1", Group: "g1", Command: "echo 1", Rules: rule}
+	require.NoError(t, repo.Jobs.Put(ctx, job))
+	v1 := job.Version
+
+	// 原分组不存在返回 ErrNotFound
+	err := repo.Jobs.Move(ctx, &Job{ID: "missing", Name: "m", Group: "g2", Command: "true", Rules: rule}, "g1", 1)
+	assert.ErrorIs(t, err, ErrNotFound)
+
+	// 更新一次让版本递增，确保迁移后版本继续递增而非重置
+	job.Name = "v2"
+	require.NoError(t, repo.Jobs.Update(ctx, job, v1))
+	v2 := job.Version
+	require.Equal(t, v1+1, v2)
+
+	// 版本不匹配返回 ErrValueMayChanged，原数据不变
+	mismatch := *job
+	mismatch.Name = "v3"
+	mismatch.Group = "g2"
+	err = repo.Jobs.Move(ctx, &mismatch, "g1", v2+99)
+	assert.ErrorIs(t, err, ErrValueMayChanged)
+	orig, err := repo.Jobs.Get(ctx, "g1", "j1")
+	require.NoError(t, err)
+	assert.Equal(t, "v2", orig.Name)
+	assert.Equal(t, v2, orig.Version)
+
+	// 先写入旧分组的最新日志，迁移成功后应被清理
+	now := time.Now().UTC()
+	require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+		JobID: "j1", JobGroup: "g1", Name: "v2", Node: "n1", Hostname: "h1", IP: "10.0.0.1",
+		Command: "echo 1", Output: "ok", Success: true,
+		BeginTime: now, EndTime: now.Add(time.Millisecond),
+	}))
+
+	moved := *orig
+	moved.Group = "g2"
+	moved.Name = "v3"
+	require.NoError(t, repo.Jobs.Move(ctx, &moved, "g1", v2))
+	assert.Equal(t, v2+1, moved.Version)
+
+	_, err = repo.Jobs.Get(ctx, "g1", "j1")
+	assert.ErrorIs(t, err, ErrNotFound)
+	got, err := repo.Jobs.Get(ctx, "g2", "j1")
+	require.NoError(t, err)
+	assert.Equal(t, "v3", got.Name)
+	assert.Equal(t, v2+1, got.Version)
+	latest, err := repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "j1"}})
+	require.NoError(t, err)
+	assert.Empty(t, latest)
+
+	// 目标分组已存在相同 job.ID 时事务回滚，原任务和最新日志完好
+	seed1 := &Job{ID: "j2", Name: "g1-job", Group: "g1", Command: "echo g1", Rules: rule}
+	seed2 := &Job{ID: "j2", Name: "g2-job", Group: "g2", Command: "echo g2", Rules: rule}
+	require.NoError(t, repo.Jobs.Put(ctx, seed1))
+	require.NoError(t, repo.Jobs.Put(ctx, seed2))
+	require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+		JobID: "j2", JobGroup: "g1", Name: "g1-job", Node: "n1", Hostname: "h1", IP: "10.0.0.1",
+		Command: "echo g1", Output: "ok", Success: true,
+		BeginTime: now, EndTime: now.Add(time.Millisecond),
+	}))
+
+	conflict := *seed1
+	conflict.Group = "g2"
+	conflict.Name = "conflict"
+	err = repo.Jobs.Move(ctx, &conflict, "g1", seed1.Version)
+	require.Error(t, err)
+	assert.True(t, IsUniqueViolation(err), "expected unique violation, got %v", err)
+
+	stillG1, err := repo.Jobs.Get(ctx, "g1", "j2")
+	require.NoError(t, err)
+	assert.Equal(t, "g1-job", stillG1.Name)
+	assert.Equal(t, seed1.Version, stillG1.Version)
+	latest, err = repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "j2"}})
+	require.NoError(t, err)
+	assert.NotEmpty(t, latest)
+
+	stillG2, err := repo.Jobs.Get(ctx, "g2", "j2")
+	require.NoError(t, err)
+	assert.Equal(t, "g2-job", stillG2.Name)
+	assert.Equal(t, seed2.Version, stillG2.Version)
+}
+
+func TestSQLJobLogLatestByJobsDistinctGroups(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	repo := s.Repository()
+	now := time.Now().UTC()
+
+	for _, group := range []string{"g1", "g2"} {
+		require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+			JobID: "dup", JobGroup: group, Name: group, Node: "n1", Hostname: "h1", IP: "10.0.0.1",
+			Command: "echo " + group, Output: group, Success: true,
+			BeginTime: now, EndTime: now.Add(time.Millisecond),
+		}))
+	}
+
+	m, err := repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "dup"}, {Group: "g2", ID: "dup"}})
+	require.NoError(t, err)
+	require.Len(t, m, 2)
+	assert.Equal(t, "g1", m[JobRef{Group: "g1", ID: "dup"}.Key()].JobGroup)
+	assert.Equal(t, "g2", m[JobRef{Group: "g2", ID: "dup"}.Key()].JobGroup)
+
+	// 仅查询其中一个分组时不应返回另一分组的记录
+	m, err = repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "dup"}})
+	require.NoError(t, err)
+	require.Len(t, m, 1)
+	assert.Contains(t, m, JobRef{Group: "g1", ID: "dup"}.Key())
+}
+
+func TestSQLInstructionsConcurrentWritesKeepCursorOrder(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	coord := s.Coordinator()
+
+	const (
+		writers   = 4
+		perWriter = 10
+		total     = writers * perWriter
+	)
+	expected := make(map[string]struct{}, total)
+	for w := range writers {
+		for i := range perWriter {
+			expected[fmt.Sprintf("g%d/j%d-%d", w, w, i)] = struct{}{}
+		}
+	}
+
+	errCh := make(chan error, writers)
+	var wg sync.WaitGroup
+	for w := range writers {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := range perWriter {
+				if err := coord.PutOnce(ctx, fmt.Sprintf("g%d", w), fmt.Sprintf("j%d-%d", w, i), "n1"); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(w)
+	}
+
+	got := make(map[string]int, total)
+	var cursor int64
+	for len(got) < total {
+		select {
+		case err := <-errCh:
+			t.Fatalf("put once err: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("timeout waiting instructions, got %d/%d", len(got), total)
+		default:
+		}
+		list, err := coord.PollInstructions(ctx, cursor, 5)
+		require.NoError(t, err)
+		if len(list) == 0 {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		for _, ins := range list {
+			if ins.ID <= cursor {
+				t.Fatalf("instruction id %d <= cursor %d", ins.ID, cursor)
+			}
+			cursor = ins.ID
+			if ins.Kind != InstructionOnce {
+				continue
+			}
+			var ev OnceEvent
+			require.NoError(t, json.Unmarshal([]byte(ins.Payload), &ev))
+			got[ev.Group+"/"+ev.JobID]++
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("writers did not finish")
+	}
+	select {
+	case err := <-errCh:
+		t.Fatalf("put once err: %v", err)
+	default:
+	}
+	assert.Len(t, got, total)
+	for key := range expected {
+		assert.Equal(t, 1, got[key], "missing or duplicated instruction %s", key)
+	}
+}
+
+func TestSQLRefreshProcsZeroTTLAndLazyExpire(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	coord := s.Coordinator()
+	oldTTL := conf.Get().ProcTTL
+	t.Cleanup(func() { conf.Get().ProcTTL = oldTTL })
+
+	conf.Get().ProcTTL = 60
+	start := time.Now().UTC()
+	p := &Process{ID: "100", JobID: "j1", Group: "g1", NodeID: "n1"}
+	p.Time = start
+	require.NoError(t, coord.PutProc(ctx, p))
+
+	// 置为过期后 GetProc 应惰性删除记录并返回 ErrNotFound
+	_, err := s.Client().Proc.Update().
+		Where(proc.ProcIDEQ("100")).
+		SetExpireAt(time.Now().UTC().Add(-time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = coord.GetProc(ctx, p)
+	assert.ErrorIs(t, err, ErrNotFound)
+	cnt, err := s.Client().Proc.Query().Where(proc.ProcIDEQ("100")).Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, cnt)
+
+	// ProcTTL <= 0 时刷新应把 expire_at 置为 NULL（不过期）
+	conf.Get().ProcTTL = 0
+	p2 := &Process{ID: "101", JobID: "j2", Group: "g1", NodeID: "n1"}
+	p2.Time = start
+	require.NoError(t, coord.PutProc(ctx, p2))
+	require.NoError(t, coord.RefreshProcs(ctx, "n1"))
+	rec, err := s.Client().Proc.Query().Where(proc.ProcIDEQ("101")).Only(ctx)
+	require.NoError(t, err)
+	assert.Nil(t, rec.ExpireAt)
+	got, err := coord.GetProc(ctx, p2)
+	require.NoError(t, err)
+	assert.Equal(t, "101", got.ID)
+}
+
+func TestSQLCleanupBatchedDeletes(t *testing.T) {
+	oldBatch := cleanupBatchSize
+	cleanupBatchSize = 2
+	t.Cleanup(func() { cleanupBatchSize = oldBatch })
+
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	repo := s.Repository()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	require.NoError(t, repo.Jobs.Put(ctx, &Job{ID: "j1", Name: "j1", Group: "g1", Command: "true"}))
+	for i := range 5 {
+		require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+			JobID: "j1", JobGroup: "g1", Name: "j1", Node: fmt.Sprintf("n%d", i),
+			Hostname: "h", IP: "10.0.0.1", Command: "true", Success: true,
+			BeginTime: now.Add(-48 * time.Hour), EndTime: now.Add(-48*time.Hour + time.Minute),
+		}))
+	}
+	fresh := &JobLog{
+		JobID: "j1", JobGroup: "g1", Name: "j1", Node: "fresh",
+		Hostname: "h", IP: "10.0.0.1", Command: "true", Success: true,
+		BeginTime: now, EndTime: now.Add(time.Minute),
+	}
+	require.NoError(t, repo.JobLogs.Create(ctx, fresh))
+
+	// 孤儿最新日志（任务不存在）也应被分批清理
+	_, err := s.Client().JobLatestLog.Create().
+		SetLogID("orphan").SetRefLogID("orphan").
+		SetJobID("missing").SetJobGroup("g1").SetNodeID("n9").
+		SetBeginTime(now).SetEndTime(now.Add(time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.JobLogs.Cleanup(ctx, now, 24*time.Hour))
+
+	logCount, err := s.Client().JobLog.Query().Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, logCount)
+	latestCount, err := s.Client().JobLatestLog.Query().Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, latestCount)
+	orphanCount, err := s.Client().JobLatestLog.Query().Where(joblatestlog.LogIDEQ("orphan")).Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, orphanCount)
+
+	// 指令表分批清理
+	before := now.Add(-24 * time.Hour)
+	for range 5 {
+		_, err := s.Client().Instruction.Create().
+			SetKind(InstructionNotice).SetPayload("{}").SetCreatedAt(now.Add(-48 * time.Hour)).
+			Save(ctx)
+		require.NoError(t, err)
+	}
+	_, err = s.Client().Instruction.Create().
+		SetKind(InstructionNotice).SetPayload("{}").SetCreatedAt(now).
+		Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.CleanupInstructions(ctx, before))
+	n, err := s.Client().Instruction.Query().Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+}
+
+func TestRetryUniqueWriteTransientErrors(t *testing.T) {
+	for _, msg := range []string{
+		"database is locked",
+		"Error 1213: Deadlock found when trying to get lock",
+		"could not serialize access due to concurrent update",
+	} {
+		var attempts int
+		err := retryUniqueWrite(func() error {
+			attempts++
+			if attempts == 1 {
+				return errors.New(msg)
+			}
+			return nil
+		})
+		require.NoError(t, err, msg)
+		assert.Equal(t, 2, attempts, msg)
+	}
+
+	attempts := 0
+	err := retryUniqueWrite(func() error {
+		attempts++
+		return errors.New("disk full")
+	})
+	require.Error(t, err)
+	assert.Equal(t, 1, attempts)
+
+	assert.True(t, IsUniqueViolation(errors.New("Error 1062: Duplicate entry 'x' for key 'email'")))
+	assert.True(t, IsUniqueViolation(errors.New(`pq: duplicate key value violates unique constraint "u"`)))
+	assert.False(t, IsUniqueViolation(errors.New("some other error")))
+}
+
+func TestSQLJobLogStoreCreateClearsCleanupAndRejectsDuplicateID(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	repo := s.Repository()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	first := &JobLog{
+		ID: "fixed-log-id", JobID: "j1", JobGroup: "g1", Name: "j1", Node: "n1",
+		Hostname: "h1", IP: "10.0.0.1", Command: "true", Output: "first", Success: true,
+		BeginTime: now, EndTime: now.Add(time.Second), Cleanup: now.Add(time.Hour),
+	}
+	require.NoError(t, repo.JobLogs.Create(ctx, first))
+
+	// 重复 log_id 应返回错误（唯一约束重试后仍失败）
+	dup := *first
+	dup.Output = "dup"
+	require.Error(t, repo.JobLogs.Create(ctx, &dup))
+
+	latestRow, err := s.Client().JobLatestLog.Query().
+		Where(joblatestlog.JobIDEQ("j1"), joblatestlog.JobGroupEQ("g1"), joblatestlog.NodeIDEQ("n1")).
+		Only(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, latestRow.Cleanup)
+	assert.Equal(t, first.ID, latestRow.RefLogID)
+
+	// 后续日志 Cleanup 为空时，应清空 latest 表中的 cleanup 字段
+	second := &JobLog{
+		JobID: "j1", JobGroup: "g1", Name: "j1", Node: "n1",
+		Hostname: "h1", IP: "10.0.0.1", Command: "true", Output: "second", Success: true,
+		BeginTime: now.Add(time.Minute), EndTime: now.Add(time.Minute + time.Second),
+	}
+	require.NoError(t, repo.JobLogs.Create(ctx, second))
+	latestRow, err = s.Client().JobLatestLog.Query().
+		Where(joblatestlog.JobIDEQ("j1"), joblatestlog.JobGroupEQ("g1"), joblatestlog.NodeIDEQ("n1")).
+		Only(ctx)
+	require.NoError(t, err)
+	assert.Nil(t, latestRow.Cleanup)
+	assert.Equal(t, second.ID, latestRow.RefLogID)
+}
+
+func TestSQLAccountStoreConcurrentCreateSameEmail(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	store := s.Repository().Accounts
+
+	const n = 5
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var success, failed atomic.Int32
+	for range n {
+		wg.Go(func() {
+			<-start
+			err := store.Create(ctx, &Account{
+				Role:   Developer,
+				Email:  "same@example.com",
+				Status: UserActived,
+				Salt:   "salt",
+			})
+			if err == nil {
+				success.Add(1)
+				return
+			}
+			assert.True(t, IsUniqueViolation(err), "unexpected error: %v", err)
+			failed.Add(1)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	assert.Equal(t, int32(1), success.Load())
+	assert.Equal(t, int32(n-1), failed.Load())
+	list, err := store.List(ctx, AccountQuery{})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Equal(t, "same@example.com", list[0].Email)
 }

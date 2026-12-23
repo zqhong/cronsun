@@ -53,18 +53,7 @@ var ImportCmd = &cobra.Command{
 		randGen := rand.New(rand.NewSource(time.Now().UnixNano()))
 
 		for _, cron := range crons {
-			job := cronsun.Job{}
-			job.ID = cronsun.NextID()
-			job.Command = cron.cmd
-			jr := &cronsun.JobRule{
-				Timer: "* " + cron.timer,
-			}
-			jr.NodeIDs = nodeInclude
-			job.Name = fmt.Sprintf("crontab-%d", randGen.Intn(10000))
-			job.Group = "crontab"
-			job.Rules = append(job.Rules, jr)
-			// 默认先暂停
-			job.Pause = true
+			job := newImportedJob(cronsun.NextID(), cron.timer, cron.cmd, nodeInclude, fmt.Sprintf("crontab-%d", randGen.Intn(10000)))
 			if err := job.Check(); err != nil {
 				ea.Exitf("job check error:%s", err.Error())
 			}
@@ -72,7 +61,7 @@ var ImportCmd = &cobra.Command{
 			if repo == nil || repo.Jobs == nil {
 				ea.Exitf("put job error:%s", cronsun.ErrNotInitialized.Error())
 			}
-			if err := repo.Jobs.Put(context.Background(), &job); err != nil {
+			if err := repo.Jobs.Put(context.Background(), job); err != nil {
 				ea.Exitf("put job error:%s", err.Error())
 			}
 			successCount++
@@ -81,6 +70,25 @@ var ImportCmd = &cobra.Command{
 
 		fmt.Printf("import finish,succes:%d\n", successCount)
 	},
+}
+
+// newImportedJob 将标准 5 段 crontab 表达式转换为 6 段（含秒）的 JobRule。
+// 秒字段固定为 0，避免 "* */5 * * * *" 这类表达式在匹配分钟内每秒执行。
+func newImportedJob(id, timer, cmd string, nodeIDs []string, name string) *cronsun.Job {
+	job := &cronsun.Job{
+		ID:      id,
+		Name:    name,
+		Group:   "crontab",
+		Command: cmd,
+		Pause:   true,
+	}
+	jr := &cronsun.JobRule{
+		ID:      id + "-r1",
+		Timer:   "0 " + timer,
+		NodeIDs: nodeIDs,
+	}
+	job.Rules = append(job.Rules, jr)
+	return job
 }
 
 // splitCronLine 将 crontab 行拆成前 5 个时间字段与其余命令原文。

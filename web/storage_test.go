@@ -158,13 +158,13 @@ func TestUpdateGroupUsesOptimisticLock(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.True(t, store.putCalled)
 
-	// 版本冲突返回 400
+	// 版本冲突返回 409
 	store.updateErr = cronsun.ErrValueMayChanged
 	body = `{"id":"g1","name":"group","nids":["n1"],"version":3}`
 	req = httptest.NewRequest(http.MethodPut, "/v1/node/group", strings.NewReader(body))
 	rec = httptest.NewRecorder()
 	handler.UpdateGroup(newContext(rec, req))
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, http.StatusConflict, rec.Code)
 }
 
 func TestDeleteGroupUpdatesJobsWithVersion(t *testing.T) {
@@ -337,7 +337,7 @@ type failingJobLogStore struct {
 	cronsun.JobLogStore
 }
 
-func (s *failingJobLogStore) LatestByJobIDs(ctx context.Context, jobIDs []string) (map[string]*cronsun.JobLatestLog, error) {
+func (s *failingJobLogStore) LatestByJobs(ctx context.Context, jobs []cronsun.JobRef) (map[string]*cronsun.JobLatestLog, error) {
 	return nil, errors.New("latest log unavailable")
 }
 

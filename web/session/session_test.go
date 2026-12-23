@@ -202,17 +202,25 @@ func TestSessionTouchThrottlesAndDoesNotResurrect(t *testing.T) {
 	sess.Email = "a@b.c"
 	require.NoError(t, sess.Store())
 
-	// 两次 Touch 受节流限制，只触发一次存储更新
+	// Store 已刷新会话过期时间并记录节流时间戳，紧随其后的 Touch 不再重复写存储
 	require.NoError(t, sess.Touch())
 	require.NoError(t, sess.Touch())
+	store.mu.Lock()
+	assert.Equal(t, 0, store.touchCalls)
+	store.mu.Unlock()
+
+	// 节流窗口过期后（模拟新实例无 lastTouch 记录）Touch 会写一次且限流
+	mgr2 := NewManager(store, testSessionConfig())
+	require.NoError(t, mgr2.Touch(sess))
+	require.NoError(t, mgr2.Touch(sess))
 	store.mu.Lock()
 	assert.Equal(t, 1, store.touchCalls)
 	store.mu.Unlock()
 
 	// 模拟会话被管理员删除：新 Manager 首次 Touch 不应重建会话
 	require.NoError(t, store.Delete(context.Background(), "/sess/"+sess.ID()))
-	mgr2 := NewManager(store, testSessionConfig())
-	require.NoError(t, mgr2.Touch(sess))
+	mgr3 := NewManager(store, testSessionConfig())
+	require.NoError(t, mgr3.Touch(sess))
 	_, err = store.Get(context.Background(), "/sess/"+sess.ID())
 	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 }

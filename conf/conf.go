@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,14 @@ func init() {
 // Get 返回当前配置快照；热加载通过原子替换指针发布新快照。
 func Get() *Conf {
 	return config.Load()
+}
+
+// Set 原子替换当前配置快照，供初始化恢复与测试隔离使用。
+func Set(c *Conf) {
+	if c == nil {
+		c = new(Conf)
+	}
+	config.Store(c)
 }
 
 func stopWatcher() {
@@ -190,7 +199,7 @@ func (c *SQLConfig) Normalize() (driver, dsn string, err error) {
 				sep = "&"
 			}
 			if !strings.Contains(lower, "loc=") {
-				dsn += sep + "loc=Local"
+				dsn += sep + "loc=UTC"
 			}
 		}
 		if dsn == "" {
@@ -213,7 +222,7 @@ func (c *SQLConfig) Normalize() (driver, dsn string, err error) {
 			mc.Addr = net.JoinHostPort(host, strconv.Itoa(port))
 			mc.DBName = dbName
 			mc.ParseTime = true
-			mc.Loc = time.Local
+			mc.Loc = time.UTC
 			mc.Params = map[string]string{"charset": "utf8mb4"}
 			dsn = mc.FormatDSN()
 		}
@@ -426,13 +435,25 @@ func (c *Conf) parse(confFile string) error {
 	return nil
 }
 
+// confWatchDebounce 为配置文件变化后的防抖间隔，测试可覆盖。
+var confWatchDebounce = 3 * time.Second
+
+func matchConfEvent(confFile, eventPath string) bool {
+	name := filepath.Base(eventPath)
+	// Kubernetes ConfigMap 原子更新通过 ..data 符号链接切换，事件名以 ".." 开头。
+	return name == filepath.Base(confFile) || strings.HasPrefix(name, "..")
+}
+
 func (c *Conf) watch(confFile string) error {
 	stopWatcher()
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
 	}
-	if err := w.Add(confFile); err != nil {
+	// 监听父目录而非单个文件：vim/ConfigMap 等原子替换（rename/remove）会更换 inode，
+	// 直接监听文件路径会丢失后续事件。
+	dir := filepath.Dir(confFile)
+	if err := w.Add(dir); err != nil {
 		_ = w.Close()
 		return err
 	}
@@ -445,9 +466,24 @@ func (c *Conf) watch(confFile string) error {
 	exitCh := exitChan
 	exitMu.Unlock()
 
+	debounce := confWatchDebounce
 	go func() {
-		duration := 3 * time.Second
-		timer, update := time.NewTimer(duration), false
+		timer := time.NewTimer(debounce)
+		if !timer.Stop() {
+			<-timer.C
+		}
+		defer timer.Stop()
+		pending := false
+		arm := func() {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(debounce)
+		}
+
 		for {
 			select {
 			case <-exitCh:
@@ -458,18 +494,21 @@ func (c *Conf) watch(confFile string) error {
 				if !ok {
 					return
 				}
-				// 保存文件时会产生多个事件
-				if ev.Op&(fsnotify.Write|fsnotify.Chmod) > 0 {
-					update = true
+				if ev.Op&(fsnotify.Write|fsnotify.Chmod|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
+					continue
 				}
-				timer.Reset(duration)
+				if !matchConfEvent(confFile, ev.Name) {
+					continue
+				}
+				pending = true
+				arm()
 			case <-timer.C:
-				if update {
-					c.reload(confFile)
-					event.Emit(event.WAIT, nil)
-					update = false
+				if !pending {
+					continue
 				}
-				timer.Reset(duration)
+				pending = false
+				c.reload(confFile)
+				event.Emit(event.WAIT, nil)
 			case err, ok := <-w.Errors:
 				if !ok {
 					return

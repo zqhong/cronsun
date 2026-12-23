@@ -58,8 +58,8 @@ func TestLink(t *testing.T) {
 
 		l.add("g1", "j1", "r1", "jobgroup")
 		require.Contains(t, l, "g1")
-		require.Contains(t, l["g1"], "j1")
-		jl := l["g1"]["j1"]
+		require.Contains(t, l["g1"], "jobgroup/j1")
+		jl := l["g1"]["jobgroup/j1"]
 		require.NotNil(t, jl)
 		assert.Equal(t, "jobgroup", jl.gname)
 		assert.Equal(t, map[string]bool{"r1": true}, jl.rules)
@@ -71,7 +71,7 @@ func TestLink(t *testing.T) {
 		l.add("g1", "j1", "r1", "jobgroup")
 		l.add("g1", "j1", "r2", "jobgroup")
 		l.add("g1", "j1", "r1", "jobgroup")
-		assert.Equal(t, map[string]bool{"r1": true, "r2": true}, l["g1"]["j1"].rules)
+		assert.Equal(t, map[string]bool{"r1": true, "r2": true}, l["g1"]["jobgroup/j1"].rules)
 	})
 
 	t.Run("addJob links all rules and groups", func(t *testing.T) {
@@ -89,11 +89,11 @@ func TestLink(t *testing.T) {
 		l.addJob(job)
 		require.Contains(t, l, "g1")
 		require.Contains(t, l, "g2")
-		require.Contains(t, l["g1"], "j1")
-		require.Contains(t, l["g2"], "j1")
-		assert.Equal(t, "jobgroup", l["g1"]["j1"].gname)
-		assert.Equal(t, map[string]bool{"r1": true}, l["g1"]["j1"].rules)
-		assert.Equal(t, map[string]bool{"r1": true, "r2": true}, l["g2"]["j1"].rules)
+		require.Contains(t, l["g1"], "jobgroup/j1")
+		require.Contains(t, l["g2"], "jobgroup/j1")
+		assert.Equal(t, "jobgroup", l["g1"]["jobgroup/j1"].gname)
+		assert.Equal(t, map[string]bool{"r1": true}, l["g1"]["jobgroup/j1"].rules)
+		assert.Equal(t, map[string]bool{"r1": true, "r2": true}, l["g2"]["jobgroup/j1"].rules)
 		assert.Len(t, l, 2)
 	})
 
@@ -110,9 +110,9 @@ func TestLink(t *testing.T) {
 		l.add("g1", "j2", "r9", job.Group)
 
 		l.delJob(job)
-		assert.NotContains(t, l["g1"], "j1")
-		assert.NotContains(t, l["g2"], "j1")
-		assert.Contains(t, l["g1"], "j2")
+		assert.NotContains(t, l["g1"], "jobgroup/j1")
+		assert.NotContains(t, l["g2"], "jobgroup/j1")
+		assert.Contains(t, l["g1"], "jobgroup/j2")
 	})
 
 	t.Run("delGroupJob handles missing group and job", func(t *testing.T) {
@@ -121,10 +121,10 @@ func TestLink(t *testing.T) {
 
 		l.delGroupJob("missing", "j1")
 		l.delGroupJob("g1", "missing")
-		assert.Contains(t, l["g1"], "j1")
+		assert.Contains(t, l["g1"], "jobgroup/j1")
 
-		l.delGroupJob("g1", "j1")
-		assert.NotContains(t, l["g1"], "j1")
+		l.delGroupJob("g1", "jobgroup/j1")
+		assert.NotContains(t, l["g1"], "jobgroup/j1")
 	})
 
 	t.Run("delGroup removes group", func(t *testing.T) {
@@ -149,11 +149,11 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.Same(t, job, n.jobs["job1"])
-		require.Contains(t, n.cmds, "job1r1")
-		assert.Same(t, job, n.cmds["job1r1"].Job)
-		assert.Same(t, rule, n.cmds["job1r1"].JobRule)
-		require.Contains(t, n.cronEntryIDIndex, "job1r1")
+		assert.Same(t, job, n.jobs["jobgroup/job1"])
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.Same(t, job, n.cmds["jobgroup/job1/r1"].Job)
+		assert.Same(t, rule, n.cmds["jobgroup/job1/r1"].JobRule)
+		require.Contains(t, n.cronEntryIDIndex, "jobgroup/job1/r1")
 		assert.Len(t, n.Entries(), 1)
 		assert.Empty(t, n.link)
 	})
@@ -166,14 +166,14 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.Same(t, job, n.jobs["job1"])
-		require.Contains(t, n.cmds, "job1r1")
-		require.Contains(t, n.cronEntryIDIndex, "job1r1")
+		assert.Same(t, job, n.jobs["jobgroup/job1"])
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
+		require.Contains(t, n.cronEntryIDIndex, "jobgroup/job1/r1")
 		assert.Len(t, n.Entries(), 1)
 		require.Contains(t, n.link, "g1")
-		require.Contains(t, n.link["g1"], "job1")
-		assert.Equal(t, "jobgroup", n.link["g1"]["job1"].gname)
-		assert.Equal(t, map[string]bool{"r1": true}, n.link["g1"]["job1"].rules)
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		assert.Equal(t, "jobgroup", n.link["g1"]["jobgroup/job1"].gname)
+		assert.Equal(t, map[string]bool{"r1": true}, n.link["g1"]["jobgroup/job1"].rules)
 	})
 
 	t.Run("group not including node", func(t *testing.T) {
@@ -184,11 +184,11 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.NotContains(t, n.jobs, "job2")
+		assert.NotContains(t, n.jobs, "jobgroup/job2")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
-		require.Contains(t, n.link["g2"], "job2")
+		require.Contains(t, n.link["g2"], "jobgroup/job2")
 	})
 
 	t.Run("excluded node", func(t *testing.T) {
@@ -198,7 +198,7 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.NotContains(t, n.jobs, "job1")
+		assert.NotContains(t, n.jobs, "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.Entries())
 		assert.Empty(t, n.link)
@@ -213,13 +213,13 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.Same(t, job, n.jobs["job1"])
+		assert.Same(t, job, n.jobs["jobgroup/job1"])
 		require.Len(t, n.cmds, 1)
-		assert.Contains(t, n.cmds, "job1r2")
-		assert.NotContains(t, n.cmds, "job1r1")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r2")
+		assert.NotContains(t, n.cmds, "jobgroup/job1/r1")
 		assert.Len(t, n.Entries(), 1)
-		require.Contains(t, n.link["g1"], "job1")
-		assert.Equal(t, map[string]bool{"r2": true}, n.link["g1"]["job1"].rules)
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		assert.Equal(t, map[string]bool{"r2": true}, n.link["g1"]["jobgroup/job1"].rules)
 	})
 
 	t.Run("paused job schedules no cmd", func(t *testing.T) {
@@ -230,7 +230,7 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.Same(t, job, n.jobs["job1"])
+		assert.Same(t, job, n.jobs["jobgroup/job1"])
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
@@ -242,7 +242,7 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.NotContains(t, n.jobs, "job1")
+		assert.NotContains(t, n.jobs, "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.link)
 	})
@@ -257,15 +257,15 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.Same(t, job, n.jobs["job1"])
+		assert.Same(t, job, n.jobs["jobgroup/job1"])
 		require.Len(t, n.cmds, 3)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.Contains(t, n.cmds, "job1r2")
-		assert.Contains(t, n.cmds, "job1r3")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r2")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r3")
 		assert.Len(t, n.cronEntryIDIndex, 3)
 		assert.Len(t, n.Entries(), 3)
-		require.Contains(t, n.link["g1"], "job1")
-		assert.Equal(t, map[string]bool{"r2": true, "r3": true}, n.link["g1"]["job1"].rules)
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		assert.Equal(t, map[string]bool{"r2": true, "r3": true}, n.link["g1"]["jobgroup/job1"].rules)
 	})
 
 	t.Run("group includes node but rule excludes node", func(t *testing.T) {
@@ -276,12 +276,12 @@ func TestNodeAddJob(t *testing.T) {
 
 		n.addJob(job, false)
 
-		assert.NotContains(t, n.jobs, "job1")
+		assert.NotContains(t, n.jobs, "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
-		require.Contains(t, n.link["g1"], "job1")
-		assert.Equal(t, map[string]bool{"r1": true}, n.link["g1"]["job1"].rules)
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		assert.Equal(t, map[string]bool{"r1": true}, n.link["g1"]["jobgroup/job1"].rules)
 	})
 }
 
@@ -292,19 +292,19 @@ func TestNodeDelJob(t *testing.T) {
 		rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
 		job := newTestJob("job1", "jobgroup", rule)
 		n.addJob(job, false)
-		require.Contains(t, n.jobs, "job1")
-		require.Contains(t, n.cmds, "job1r1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
 		require.Len(t, n.Entries(), 1)
-		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
 
-		n.delJob("job1")
+		n.delJob("jobgroup/job1")
 
-		assert.True(t, n.delIDs["job1"])
-		assert.NotContains(t, n.jobs, "job1")
+		assert.True(t, n.delIDs["jobgroup/job1"])
+		assert.NotContains(t, n.jobs, "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
-		assert.NotContains(t, n.link["g1"], "job1")
+		assert.NotContains(t, n.link["g1"], "jobgroup/job1")
 	})
 
 	t.Run("job not running on node also cleans stale link", func(t *testing.T) {
@@ -313,24 +313,24 @@ func TestNodeDelJob(t *testing.T) {
 		rule := mustTestRule(t, "r1", "* * * * * *", []string{"g2"}, nil, nil)
 		job := newTestJob("job1", "jobgroup", rule)
 		n.addJob(job, false)
-		require.Contains(t, n.link["g2"], "job1")
+		require.Contains(t, n.link["g2"], "jobgroup/job1")
 
-		n.delJob("job1")
-		assert.True(t, n.delIDs["job1"])
-		assert.NotContains(t, n.jobs, "job1")
-		assert.NotContains(t, n.link["g2"], "job1")
+		n.delJob("jobgroup/job1")
+		assert.True(t, n.delIDs["jobgroup/job1"])
+		assert.NotContains(t, n.jobs, "jobgroup/job1")
+		assert.NotContains(t, n.link["g2"], "jobgroup/job1")
 
 		n.groupAddNode(&cronsun.Group{ID: "g2", NodeIDs: []string{"node1", "node2"}})
-		assert.NotContains(t, n.link["g2"], "job1")
+		assert.NotContains(t, n.link["g2"], "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 	})
 
 	t.Run("unknown job only records deleted id", func(t *testing.T) {
 		n := newTestNode()
 
-		n.delJob("missing")
+		n.delJob("jobgroup/missing")
 
-		assert.True(t, n.delIDs["missing"])
+		assert.True(t, n.delIDs["jobgroup/missing"])
 		assert.Empty(t, n.jobs)
 		assert.Empty(t, n.cmds)
 	})
@@ -342,15 +342,15 @@ func TestNodeDelJob(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", rule)
 		job.Pause = true
 		n.addJob(job, false)
-		require.Contains(t, n.jobs, "job1")
-		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
 		require.Empty(t, n.cmds)
 
-		n.delJob("job1")
+		n.delJob("jobgroup/job1")
 
-		assert.True(t, n.delIDs["job1"])
-		assert.NotContains(t, n.jobs, "job1")
-		assert.NotContains(t, n.link["g1"], "job1")
+		assert.True(t, n.delIDs["jobgroup/job1"])
+		assert.NotContains(t, n.jobs, "jobgroup/job1")
+		assert.NotContains(t, n.link["g1"], "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
@@ -362,21 +362,21 @@ func TestNodeDelJob(t *testing.T) {
 		oldRule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
 		oldJob := newTestJob("job1", "jobgroup", oldRule)
 		n.addJob(oldJob, false)
-		require.Contains(t, n.jobs, "job1")
-		require.Contains(t, n.cmds, "job1r1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
 
 		newRule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, []string{"node1"})
 		updated := newTestJob("job1", "jobgroup", newRule)
 		n.modJob(updated)
-		require.Contains(t, n.jobs, "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
 		require.Empty(t, n.cmds)
-		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
 
-		n.delJob("job1")
+		n.delJob("jobgroup/job1")
 
-		assert.True(t, n.delIDs["job1"])
-		assert.NotContains(t, n.jobs, "job1")
-		assert.NotContains(t, n.link["g1"], "job1")
+		assert.True(t, n.delIDs["jobgroup/job1"])
+		assert.NotContains(t, n.jobs, "jobgroup/job1")
+		assert.NotContains(t, n.link["g1"], "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.Entries())
 	})
@@ -390,8 +390,8 @@ func TestNodeModJob(t *testing.T) {
 
 		n.modJob(job)
 
-		assert.Same(t, job, n.jobs["job1"])
-		require.Contains(t, n.cmds, "job1r1")
+		assert.Same(t, job, n.jobs["jobgroup/job1"])
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
 		assert.Len(t, n.Entries(), 1)
 	})
 
@@ -405,8 +405,8 @@ func TestNodeModJob(t *testing.T) {
 		oldJob.Name = "old name"
 		n.addJob(oldJob, false)
 		oldCount := oldJob.Count
-		oldEntryR1 := n.cronEntryIDIndex["job1r1"]
-		oldEntryR2 := n.cronEntryIDIndex["job1r2"]
+		oldEntryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
+		oldEntryR2 := n.cronEntryIDIndex["jobgroup/job1/r2"]
 		require.Len(t, n.cmds, 2)
 		require.Len(t, n.Entries(), 2)
 
@@ -418,8 +418,8 @@ func TestNodeModJob(t *testing.T) {
 
 		n.modJob(updated)
 
-		require.Contains(t, n.jobs, "job1")
-		updatedStored := n.jobs["job1"]
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		updatedStored := n.jobs["jobgroup/job1"]
 		assert.Same(t, oldJob, updatedStored)
 		assert.Equal(t, "new name", updatedStored.Name)
 		assert.Equal(t, "echo new", updatedStored.Command)
@@ -427,25 +427,25 @@ func TestNodeModJob(t *testing.T) {
 		assert.Same(t, oldCount, updated.Count)
 
 		require.Len(t, n.cmds, 2)
-		require.Contains(t, n.cmds, "job1r1")
-		require.Contains(t, n.cmds, "job1r3")
-		assert.NotContains(t, n.cmds, "job1r2")
-		assert.Same(t, updatedStored, n.cmds["job1r1"].Job)
-		assert.Same(t, updatedStored, n.cmds["job1r3"].Job)
-		assert.Equal(t, "*/2 * * * * *", n.cmds["job1r1"].Timer)
-		assert.Equal(t, "0 0 * * * *", n.cmds["job1r3"].Timer)
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
+		require.Contains(t, n.cmds, "jobgroup/job1/r3")
+		assert.NotContains(t, n.cmds, "jobgroup/job1/r2")
+		assert.Same(t, updatedStored, n.cmds["jobgroup/job1/r1"].Job)
+		assert.Same(t, updatedStored, n.cmds["jobgroup/job1/r3"].Job)
+		assert.Equal(t, "*/2 * * * * *", n.cmds["jobgroup/job1/r1"].Timer)
+		assert.Equal(t, "0 0 * * * *", n.cmds["jobgroup/job1/r3"].Timer)
 
-		newEntryR1 := n.cronEntryIDIndex["job1r1"]
+		newEntryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
 		assert.NotEqual(t, oldEntryR1, newEntryR1)
 		assert.Zero(t, n.Cron.Entry(oldEntryR1).ID)
 		assert.Zero(t, n.Cron.Entry(oldEntryR2).ID)
-		require.Contains(t, n.cronEntryIDIndex, "job1r3")
-		assert.NotContains(t, n.cronEntryIDIndex, "job1r2")
+		require.Contains(t, n.cronEntryIDIndex, "jobgroup/job1/r3")
+		assert.NotContains(t, n.cronEntryIDIndex, "jobgroup/job1/r2")
 		assert.Len(t, n.Entries(), 2)
 
 		require.Contains(t, n.link, "g1")
-		require.Contains(t, n.link["g1"], "job1")
-		assert.Equal(t, map[string]bool{"r1": true, "r3": true}, n.link["g1"]["job1"].rules)
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		assert.Equal(t, map[string]bool{"r1": true, "r3": true}, n.link["g1"]["jobgroup/job1"].rules)
 	})
 
 	t.Run("updated job no longer matching node keeps jobs entry", func(t *testing.T) {
@@ -454,7 +454,7 @@ func TestNodeModJob(t *testing.T) {
 		oldRule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
 		oldJob := newTestJob("job1", "jobgroup", oldRule)
 		n.addJob(oldJob, false)
-		require.Contains(t, n.jobs, "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
 		require.Len(t, n.cmds, 1)
 		require.Len(t, n.Entries(), 1)
 
@@ -463,12 +463,12 @@ func TestNodeModJob(t *testing.T) {
 		n.modJob(updated)
 
 		// 当前实现只更新 cmds 和 link，不会把 job 从 jobs 中移除
-		assert.Same(t, oldJob, n.jobs["job1"])
-		assert.False(t, n.jobs["job1"].IsRunOn("node1", n.groups))
+		assert.Same(t, oldJob, n.jobs["jobgroup/job1"])
+		assert.False(t, n.jobs["jobgroup/job1"].IsRunOn("node1", n.groups))
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
-		assert.NotContains(t, n.link["g1"], "job1")
+		assert.NotContains(t, n.link["g1"], "jobgroup/job1")
 	})
 
 	t.Run("updates existing job to paused", func(t *testing.T) {
@@ -485,12 +485,12 @@ func TestNodeModJob(t *testing.T) {
 		updated.Pause = true
 		n.modJob(updated)
 
-		assert.Same(t, oldJob, n.jobs["job1"])
-		assert.True(t, n.jobs["job1"].Pause)
+		assert.Same(t, oldJob, n.jobs["jobgroup/job1"])
+		assert.True(t, n.jobs["jobgroup/job1"].Pause)
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
-		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
 	})
 
 	t.Run("updates existing job keeping cron entry when timer unchanged", func(t *testing.T) {
@@ -499,7 +499,7 @@ func TestNodeModJob(t *testing.T) {
 		oldRule := mustTestRule(t, "r1", "0 * * * * *", []string{"g1"}, nil, nil)
 		oldJob := newTestJob("job1", "jobgroup", oldRule)
 		n.addJob(oldJob, false)
-		entryID := n.cronEntryIDIndex["job1r1"]
+		entryID := n.cronEntryIDIndex["jobgroup/job1/r1"]
 		require.Len(t, n.Entries(), 1)
 
 		newRule := mustTestRule(t, "r1", "0 * * * * *", []string{"g1"}, nil, nil)
@@ -507,11 +507,11 @@ func TestNodeModJob(t *testing.T) {
 		updated.Name = "updated name"
 		n.modJob(updated)
 
-		assert.Equal(t, entryID, n.cronEntryIDIndex["job1r1"])
+		assert.Equal(t, entryID, n.cronEntryIDIndex["jobgroup/job1/r1"])
 		assert.Len(t, n.Entries(), 1)
-		assert.Equal(t, "updated name", n.jobs["job1"].Name)
-		assert.Equal(t, "0 * * * * *", n.cmds["job1r1"].Timer)
-		assert.Same(t, newRule, n.cmds["job1r1"].JobRule)
+		assert.Equal(t, "updated name", n.jobs["jobgroup/job1"].Name)
+		assert.Equal(t, "0 * * * * *", n.cmds["jobgroup/job1/r1"].Timer)
+		assert.Same(t, newRule, n.cmds["jobgroup/job1/r1"].JobRule)
 	})
 
 	t.Run("resumes paused job and schedules all matching rules", func(t *testing.T) {
@@ -522,7 +522,7 @@ func TestNodeModJob(t *testing.T) {
 		oldJob := newTestJob("job1", "jobgroup", directRule, groupRule)
 		oldJob.Pause = true
 		n.addJob(oldJob, false)
-		require.Contains(t, n.jobs, "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
 		require.Empty(t, n.cmds)
 		require.Empty(t, n.Entries())
 
@@ -533,18 +533,18 @@ func TestNodeModJob(t *testing.T) {
 
 		n.modJob(updated)
 
-		require.Contains(t, n.jobs, "job1")
-		assert.Same(t, oldJob, n.jobs["job1"])
-		assert.False(t, n.jobs["job1"].Pause)
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		assert.Same(t, oldJob, n.jobs["jobgroup/job1"])
+		assert.False(t, n.jobs["jobgroup/job1"].Pause)
 		require.Len(t, n.cmds, 2)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.Contains(t, n.cmds, "job1r2")
-		assert.Same(t, oldJob, n.cmds["job1r1"].Job)
-		assert.Same(t, oldJob, n.cmds["job1r2"].Job)
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r2")
+		assert.Same(t, oldJob, n.cmds["jobgroup/job1/r1"].Job)
+		assert.Same(t, oldJob, n.cmds["jobgroup/job1/r2"].Job)
 		require.Len(t, n.cronEntryIDIndex, 2)
 		assert.Len(t, n.Entries(), 2)
-		require.Contains(t, n.link["g1"], "job1")
-		assert.Equal(t, map[string]bool{"r2": true}, n.link["g1"]["job1"].rules)
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		assert.Equal(t, map[string]bool{"r2": true}, n.link["g1"]["jobgroup/job1"].rules)
 	})
 
 	t.Run("modJob rule excludes node removes cmds but keeps jobs entry", func(t *testing.T) {
@@ -552,8 +552,8 @@ func TestNodeModJob(t *testing.T) {
 		oldRule := mustTestRule(t, "r1", "* * * * * *", nil, []string{"node1"}, nil)
 		oldJob := newTestJob("job1", "jobgroup", oldRule)
 		n.addJob(oldJob, false)
-		require.Contains(t, n.jobs, "job1")
-		require.Contains(t, n.cmds, "job1r1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
 		require.Len(t, n.Entries(), 1)
 
 		newRule := mustTestRule(t, "r1", "* * * * * *", nil, []string{"node1"}, []string{"node1"})
@@ -561,8 +561,8 @@ func TestNodeModJob(t *testing.T) {
 		n.modJob(updated)
 
 		// 当前实现只更新 cmds，不会把 job 从 jobs 中移除
-		assert.Same(t, oldJob, n.jobs["job1"])
-		assert.False(t, n.jobs["job1"].IsRunOn("node1", n.groups))
+		assert.Same(t, oldJob, n.jobs["jobgroup/job1"])
+		assert.False(t, n.jobs["jobgroup/job1"].IsRunOn("node1", n.groups))
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
@@ -711,7 +711,7 @@ func TestNodeGroups(t *testing.T) {
 		rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
 		job := newTestJob("job1", "jobgroup", rule)
 		n.addJob(job, false)
-		entryID := n.cronEntryIDIndex["job1r1"]
+		entryID := n.cronEntryIDIndex["jobgroup/job1/r1"]
 		require.Len(t, n.cmds, 1)
 		require.Len(t, n.Entries(), 1)
 
@@ -722,7 +722,7 @@ func TestNodeGroups(t *testing.T) {
 		assert.Equal(t, "new", n.groups["g1"].Name)
 		assert.Equal(t, []string{"node1", "node2"}, n.groups["g1"].NodeIDs)
 		assert.Len(t, n.cmds, 1)
-		assert.Equal(t, entryID, n.cronEntryIDIndex["job1r1"])
+		assert.Equal(t, entryID, n.cronEntryIDIndex["jobgroup/job1/r1"])
 		assert.Len(t, n.Entries(), 1)
 	})
 
@@ -733,7 +733,7 @@ func TestNodeGroups(t *testing.T) {
 		rule := mustTestRule(t, "r1", "* * * * * *", []string{"g2"}, []string{"node1"}, nil)
 		job := newTestJob("job1", "jobgroup", rule)
 		n.addJob(job, false)
-		entryID := n.cronEntryIDIndex["job1r1"]
+		entryID := n.cronEntryIDIndex["jobgroup/job1/r1"]
 		require.Len(t, n.cmds, 1)
 
 		newGroup := &cronsun.Group{ID: "g2", Name: "new", NodeIDs: []string{"node2", "node3"}}
@@ -743,7 +743,7 @@ func TestNodeGroups(t *testing.T) {
 		assert.Equal(t, "new", n.groups["g2"].Name)
 		assert.Equal(t, []string{"node2", "node3"}, n.groups["g2"].NodeIDs)
 		assert.Len(t, n.cmds, 1)
-		assert.Equal(t, entryID, n.cronEntryIDIndex["job1r1"])
+		assert.Equal(t, entryID, n.cronEntryIDIndex["jobgroup/job1/r1"])
 	})
 
 	t.Run("modGroup adds node to group and schedules new rule", func(t *testing.T) {
@@ -755,8 +755,8 @@ func TestNodeGroups(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", directRule, groupRule)
 		n.addJob(job, false)
 		require.Len(t, n.cmds, 1)
-		require.Contains(t, n.cmds, "job1r1")
-		entryR1 := n.cronEntryIDIndex["job1r1"]
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
+		entryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
 		require.Len(t, n.Entries(), 1)
 
 		newGroup := &cronsun.Group{ID: "g1", Name: "new", NodeIDs: []string{"node1", "node2"}}
@@ -764,12 +764,12 @@ func TestNodeGroups(t *testing.T) {
 
 		assert.Same(t, newGroup, n.groups["g1"])
 		require.Len(t, n.cmds, 2)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.Contains(t, n.cmds, "job1r2")
-		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
-		require.Contains(t, n.cronEntryIDIndex, "job1r2")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r2")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["jobgroup/job1/r1"])
+		require.Contains(t, n.cronEntryIDIndex, "jobgroup/job1/r2")
 		assert.Len(t, n.Entries(), 2)
-		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
 	})
 
 	t.Run("modGroup removes node from group and deletes group rule cmd", func(t *testing.T) {
@@ -781,17 +781,17 @@ func TestNodeGroups(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", directRule, groupRule)
 		n.addJob(job, false)
 		require.Len(t, n.cmds, 2)
-		entryR1 := n.cronEntryIDIndex["job1r1"]
+		entryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
 
 		newGroup := &cronsun.Group{ID: "g1", Name: "new", NodeIDs: []string{"node2"}}
 		n.modGroup(newGroup)
 
 		assert.Same(t, newGroup, n.groups["g1"])
 		require.Len(t, n.cmds, 1)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.NotContains(t, n.cmds, "job1r2")
-		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
-		assert.NotContains(t, n.cronEntryIDIndex, "job1r2")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.NotContains(t, n.cmds, "jobgroup/job1/r2")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["jobgroup/job1/r1"])
+		assert.NotContains(t, n.cronEntryIDIndex, "jobgroup/job1/r2")
 		assert.Len(t, n.Entries(), 1)
 	})
 
@@ -815,7 +815,7 @@ func TestNodeGroups(t *testing.T) {
 		n.modGroup(newGroup)
 
 		assert.Same(t, newGroup, n.groups["g1"])
-		assert.NotContains(t, n.link["g1"], "ghost")
+		assert.NotContains(t, n.link["g1"], "jobgroup/ghost")
 		assert.Empty(t, n.cmds)
 	})
 
@@ -825,7 +825,7 @@ func TestNodeGroups(t *testing.T) {
 		rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
 		job := newTestJob("job1", "jobgroup", rule)
 		n.addJob(job, false)
-		require.Contains(t, n.cmds, "job1r1")
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
 		require.Contains(t, n.link, "g1")
 		require.Len(t, n.Entries(), 1)
 
@@ -846,7 +846,7 @@ func TestNodeGroups(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", directRule, groupRule)
 		n.addJob(job, false)
 		require.Len(t, n.cmds, 2)
-		entryR1 := n.cronEntryIDIndex["job1r1"]
+		entryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
 		require.Len(t, n.Entries(), 2)
 
 		n.delGroup("g1")
@@ -854,10 +854,10 @@ func TestNodeGroups(t *testing.T) {
 		assert.NotContains(t, n.groups, "g1")
 		assert.NotContains(t, n.link, "g1")
 		require.Len(t, n.cmds, 1)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.NotContains(t, n.cmds, "job1r2")
-		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
-		assert.NotContains(t, n.cronEntryIDIndex, "job1r2")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.NotContains(t, n.cmds, "jobgroup/job1/r2")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["jobgroup/job1/r1"])
+		assert.NotContains(t, n.cronEntryIDIndex, "jobgroup/job1/r2")
 		assert.Len(t, n.Entries(), 1)
 	})
 
@@ -869,19 +869,19 @@ func TestNodeGroups(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", rule)
 		n.addJob(job, false)
 		require.Len(t, n.cmds, 1)
-		require.Contains(t, n.link["g1"], "job1")
-		require.Contains(t, n.link["g2"], "job1")
-		entryR1 := n.cronEntryIDIndex["job1r1"]
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		require.Contains(t, n.link["g2"], "jobgroup/job1")
+		entryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
 
 		n.delGroup("g1")
 
 		assert.NotContains(t, n.groups, "g1")
 		assert.Contains(t, n.groups, "g2")
 		assert.NotContains(t, n.link, "g1")
-		require.Contains(t, n.link["g2"], "job1")
+		require.Contains(t, n.link["g2"], "jobgroup/job1")
 		require.Len(t, n.cmds, 1)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["jobgroup/job1/r1"])
 		assert.Len(t, n.Entries(), 1)
 	})
 
@@ -929,22 +929,22 @@ func TestNodeGroups(t *testing.T) {
 		excludedGroupRule := mustTestRule(t, "r2", "0 * * * * *", []string{"g1"}, nil, []string{"node1"})
 		job := newTestJob("job1", "jobgroup", directRule, excludedGroupRule)
 		n.addJob(job, false)
-		require.Contains(t, n.jobs, "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
 		require.Len(t, n.cmds, 1)
-		require.Contains(t, n.cmds, "job1r1")
-		require.Contains(t, n.link["g1"], "job1")
-		entryR1 := n.cronEntryIDIndex["job1r1"]
+		require.Contains(t, n.cmds, "jobgroup/job1/r1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		entryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
 
 		newGroup := &cronsun.Group{ID: "g1", NodeIDs: []string{"node1", "node2"}}
 		n.modGroup(newGroup)
 
 		assert.Same(t, newGroup, n.groups["g1"])
-		require.Contains(t, n.jobs, "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
 		require.Len(t, n.cmds, 1)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.NotContains(t, n.cmds, "job1r2")
-		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
-		assert.NotContains(t, n.cronEntryIDIndex, "job1r2")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.NotContains(t, n.cmds, "jobgroup/job1/r2")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["jobgroup/job1/r1"])
+		assert.NotContains(t, n.cronEntryIDIndex, "jobgroup/job1/r2")
 		assert.Len(t, n.Entries(), 1)
 	})
 
@@ -956,20 +956,20 @@ func TestNodeGroups(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", directRule, groupRule)
 		job.Pause = true
 		n.addJob(job, false)
-		require.Contains(t, n.jobs, "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
 		require.Empty(t, n.cmds)
-		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
 
 		newGroup := &cronsun.Group{ID: "g1", NodeIDs: []string{"node1", "node2"}}
 		n.modGroup(newGroup)
 
 		assert.Same(t, newGroup, n.groups["g1"])
-		require.Contains(t, n.jobs, "job1")
-		assert.True(t, n.jobs["job1"].Pause)
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		assert.True(t, n.jobs["jobgroup/job1"].Pause)
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
-		assert.Contains(t, n.link["g1"], "job1")
+		assert.Contains(t, n.link["g1"], "jobgroup/job1")
 	})
 
 	t.Run("modGroup removing node deletes only group rule cmds", func(t *testing.T) {
@@ -978,7 +978,7 @@ func TestNodeGroups(t *testing.T) {
 		rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
 		job := newTestJob("job1", "jobgroup", rule)
 		n.addJob(job, false)
-		require.Contains(t, n.jobs, "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
 		require.Len(t, n.cmds, 1)
 		require.Len(t, n.Entries(), 1)
 
@@ -987,8 +987,8 @@ func TestNodeGroups(t *testing.T) {
 
 		assert.Same(t, newGroup, n.groups["g1"])
 		// groupRmNode 不会移除 n.jobs 和 link 记录
-		assert.Contains(t, n.jobs, "job1")
-		assert.Contains(t, n.link["g1"], "job1")
+		assert.Contains(t, n.jobs, "jobgroup/job1")
+		assert.Contains(t, n.link["g1"], "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
@@ -1003,21 +1003,21 @@ func TestNodeGroups(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", sharedRule, g1Rule)
 		n.addJob(job, false)
 		require.Len(t, n.cmds, 2)
-		require.Contains(t, n.link["g1"], "job1")
-		require.Contains(t, n.link["g2"], "job1")
-		entryR1 := n.cronEntryIDIndex["job1r1"]
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
+		require.Contains(t, n.link["g2"], "jobgroup/job1")
+		entryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
 
 		newGroup := &cronsun.Group{ID: "g1", NodeIDs: []string{"node2"}}
 		n.modGroup(newGroup)
 
 		assert.Same(t, newGroup, n.groups["g1"])
 		assert.Contains(t, n.groups, "g2")
-		assert.Contains(t, n.jobs, "job1")
+		assert.Contains(t, n.jobs, "jobgroup/job1")
 		require.Len(t, n.cmds, 1)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.NotContains(t, n.cmds, "job1r2")
-		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
-		assert.NotContains(t, n.cronEntryIDIndex, "job1r2")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.NotContains(t, n.cmds, "jobgroup/job1/r2")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["jobgroup/job1/r1"])
+		assert.NotContains(t, n.cronEntryIDIndex, "jobgroup/job1/r2")
 		assert.Len(t, n.Entries(), 1)
 	})
 
@@ -1028,16 +1028,16 @@ func TestNodeGroups(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", rule)
 		job.Pause = true
 		n.addJob(job, false)
-		require.Contains(t, n.jobs, "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
 		require.Empty(t, n.cmds)
-		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
 
 		newGroup := &cronsun.Group{ID: "g1", NodeIDs: []string{"node2"}}
 		n.modGroup(newGroup)
 
 		assert.Same(t, newGroup, n.groups["g1"])
-		require.Contains(t, n.jobs, "job1")
-		assert.True(t, n.jobs["job1"].Pause)
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		assert.True(t, n.jobs["jobgroup/job1"].Pause)
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
@@ -1050,15 +1050,15 @@ func TestNodeGroups(t *testing.T) {
 		job := newTestJob("job1", "jobgroup", rule)
 		job.Pause = true
 		n.addJob(job, false)
-		require.Contains(t, n.jobs, "job1")
-		require.Contains(t, n.link["g1"], "job1")
+		require.Contains(t, n.jobs, "jobgroup/job1")
+		require.Contains(t, n.link["g1"], "jobgroup/job1")
 		require.Empty(t, n.cmds)
 
 		n.delGroup("g1")
 
 		assert.NotContains(t, n.groups, "g1")
 		assert.NotContains(t, n.link, "g1")
-		assert.Contains(t, n.jobs, "job1")
+		assert.Contains(t, n.jobs, "jobgroup/job1")
 		assert.Empty(t, n.cmds)
 		assert.Empty(t, n.cronEntryIDIndex)
 		assert.Empty(t, n.Entries())
@@ -1075,49 +1075,45 @@ func TestNodeGroups(t *testing.T) {
 		n.addJob(job, false)
 		require.Len(t, n.cmds, 3)
 		require.Len(t, n.Entries(), 3)
-		entryR1 := n.cronEntryIDIndex["job1r1"]
-		entryR2 := n.cronEntryIDIndex["job1r2"]
+		entryR1 := n.cronEntryIDIndex["jobgroup/job1/r1"]
+		entryR2 := n.cronEntryIDIndex["jobgroup/job1/r2"]
 
 		n.delGroup("g1")
 
 		assert.NotContains(t, n.groups, "g1")
 		assert.Contains(t, n.groups, "g2")
 		assert.NotContains(t, n.link, "g1")
-		require.Contains(t, n.link["g2"], "job1")
-		assert.Equal(t, map[string]bool{"r2": true}, n.link["g2"]["job1"].rules)
+		require.Contains(t, n.link["g2"], "jobgroup/job1")
+		assert.Equal(t, map[string]bool{"r2": true}, n.link["g2"]["jobgroup/job1"].rules)
 		require.Len(t, n.cmds, 2)
-		assert.Contains(t, n.cmds, "job1r1")
-		assert.Contains(t, n.cmds, "job1r2")
-		assert.NotContains(t, n.cmds, "job1r3")
-		assert.Equal(t, entryR1, n.cronEntryIDIndex["job1r1"])
-		assert.Equal(t, entryR2, n.cronEntryIDIndex["job1r2"])
-		assert.NotContains(t, n.cronEntryIDIndex, "job1r3")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r1")
+		assert.Contains(t, n.cmds, "jobgroup/job1/r2")
+		assert.NotContains(t, n.cmds, "jobgroup/job1/r3")
+		assert.Equal(t, entryR1, n.cronEntryIDIndex["jobgroup/job1/r1"])
+		assert.Equal(t, entryR2, n.cronEntryIDIndex["jobgroup/job1/r2"])
+		assert.NotContains(t, n.cronEntryIDIndex, "jobgroup/job1/r3")
 		assert.Len(t, n.Entries(), 2)
 	})
 }
 
-func TestNodeExecutCsctlCmdInvalid(t *testing.T) {
+func TestNodeExecutCsctlInvalid(t *testing.T) {
 	n := newTestNode()
-	key := []byte("/cronsun/csctl/unknown")
 
-	t.Run("invalid json", func(t *testing.T) {
-		err := n.executCsctlCmd(key, []byte("not-json"))
-		require.Error(t, err)
+	assert.ErrorIs(t, n.executCsctl(nil), cronsun.ErrInvalidNodeCmd)
+	for _, cmd := range []*cronsun.CsctlCmd{
+		{Cmd: cronsun.NodeCmdUnknown},
+		{Cmd: -1},
+		{Cmd: cronsun.NodeCmdMax},
+	} {
+		assert.ErrorIs(t, n.executCsctl(cmd), cronsun.ErrInvalidNodeCmd)
+	}
+
+	// handleInstruction 对非法 JSON 与非法命令均应安全忽略
+	require.NotPanics(t, func() {
+		n.handleInstruction(cronsun.Instruction{ID: 1, Kind: cronsun.InstructionCsctl, Payload: "not-json"})
 	})
-
-	t.Run("unknown command", func(t *testing.T) {
-		err := n.executCsctlCmd(key, []byte(`{"Cmd":0}`))
-		assert.ErrorIs(t, err, cronsun.ErrInvalidNodeCmd)
-	})
-
-	t.Run("negative command", func(t *testing.T) {
-		err := n.executCsctlCmd(key, []byte(`{"Cmd":-1}`))
-		assert.ErrorIs(t, err, cronsun.ErrInvalidNodeCmd)
-	})
-
-	t.Run("out of range command", func(t *testing.T) {
-		err := n.executCsctlCmd(key, []byte(`{"Cmd":99}`))
-		assert.ErrorIs(t, err, cronsun.ErrInvalidNodeCmd)
+	require.NotPanics(t, func() {
+		n.handleInstruction(cronsun.Instruction{ID: 2, Kind: cronsun.InstructionCsctl, Payload: `{"Cmd":0}`})
 	})
 }
 
@@ -1139,8 +1135,8 @@ func TestNewNode(t *testing.T) {
 	rule := mustTestRule(t, "r1", "* * * * * *", nil, nil, nil)
 	job := newTestJob("job1", "jobgroup", rule)
 	n.addCmd(&cronsun.Cmd{Job: job, JobRule: rule}, false)
-	assert.Contains(t, n.cronEntryIDIndex, "job1r1")
-	assert.Contains(t, n.cmds, "job1r1")
+	assert.Contains(t, n.cronEntryIDIndex, "jobgroup/job1/r1")
+	assert.Contains(t, n.cmds, "jobgroup/job1/r1")
 
 	group := &cronsun.Group{ID: "g1", NodeIDs: []string{"node1"}}
 	n.addGroup(group)
@@ -1162,16 +1158,16 @@ func TestNodeDelIDsClearedOnRecreate(t *testing.T) {
 	n.groups["g2"] = &cronsun.Group{ID: "g2", NodeIDs: []string{"node2"}}
 	job := newTestJob("job1", "jobgroup", rule)
 	n.addJob(job, false)
-	n.delJob("job1")
-	require.True(t, n.delIDs["job1"])
+	n.delJob("jobgroup/job1")
+	require.True(t, n.delIDs["jobgroup/job1"])
 
 	n.addJob(newTestJob("job1", "jobgroup", rule), false)
-	assert.False(t, n.delIDs["job1"])
+	assert.False(t, n.delIDs["jobgroup/job1"])
 
-	n.delJob("job1")
-	require.True(t, n.delIDs["job1"])
+	n.delJob("jobgroup/job1")
+	require.True(t, n.delIDs["jobgroup/job1"])
 	n.modJob(newTestJob("job1", "jobgroup", rule))
-	assert.False(t, n.delIDs["job1"])
+	assert.False(t, n.delIDs["jobgroup/job1"])
 }
 
 func TestNodeGroupAddNodeNormalizesJob(t *testing.T) {
@@ -1187,10 +1183,10 @@ func TestNodeGroupAddNodeNormalizesJob(t *testing.T) {
 
 	n.groupAddNode(&cronsun.Group{ID: "g2", NodeIDs: []string{"node1", "node2"}})
 
-	require.Contains(t, n.jobs, "job1")
-	assert.Equal(t, int64(1), n.jobs["job1"].Parallels)
-	require.Contains(t, n.cmds, "job1r1")
-	assert.False(t, n.delIDs["job1"])
+	require.Contains(t, n.jobs, "jobgroup/job1")
+	assert.Equal(t, int64(1), n.jobs["jobgroup/job1"].Parallels)
+	require.Contains(t, n.cmds, "jobgroup/job1/r1")
+	assert.False(t, n.delIDs["jobgroup/job1"])
 }
 
 func TestKillExcutingProcRejectsInvalidPID(t *testing.T) {

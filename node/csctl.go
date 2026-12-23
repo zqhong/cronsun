@@ -1,23 +1,12 @@
 package node
 
 import (
-	"encoding/json"
+	"context"
 	"slices"
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/log"
 )
-
-func (n *Node) executCsctlCmd(key, value []byte) error {
-	cmd := &cronsun.CsctlCmd{}
-	err := json.Unmarshal(value, cmd)
-	if err != nil {
-		log.Warnf("invalid csctl command[%s] value[%s], err: %s", string(key), string(value), err.Error())
-		return err
-	}
-
-	return n.executCsctl(cmd)
-}
 
 func (n *Node) csctlMatchNode(cmd *cronsun.CsctlCmd) bool {
 	if len(cmd.Include) > 0 && !slices.Contains(cmd.Include, n.ID) {
@@ -58,7 +47,10 @@ func (n *Node) syncNode() {
 	n.metaMu.Lock()
 	cp := *n.Node
 	n.metaMu.Unlock()
-	if err := repo.Nodes.Upsert(n.nodeContext(), &cp); err != nil {
+	// 使用独立超时上下文：节点停止流程中 nodeContext 已取消，仍需写回离线状态。
+	ctx, cancel := context.WithTimeout(context.Background(), nodeDBTimeout)
+	defer cancel()
+	if err := repo.Nodes.Upsert(ctx, &cp); err != nil {
 		log.Errorf(err.Error())
 	}
 }

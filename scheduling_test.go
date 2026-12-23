@@ -664,7 +664,8 @@ func TestJobCmdsAndIsRunOn(t *testing.T) {
 			require.NotNil(t, cmds)
 			require.Len(t, cmds, len(tt.wantRuleID))
 			for _, ruleID := range tt.wantRuleID {
-				cmd, ok := cmds[job.ID+ruleID]
+				cmdKey := (&Cmd{Job: job, JobRule: &JobRule{ID: ruleID}}).GetID()
+				cmd, ok := cmds[cmdKey]
 				require.True(t, ok, "missing cmd for rule %s", ruleID)
 				assert.Same(t, job, cmd.Job)
 				require.NotNil(t, cmd.JobRule)

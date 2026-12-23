@@ -45,10 +45,16 @@ type Node struct {
 
 	ttl      int64
 	done     chan struct{}
+	loopDone chan struct{}
 	ctx      context.Context //nolint:containedctx // 节点内多个后台循环共享同一取消信号
 	cancel   context.CancelFunc
 	stopOnce sync.Once
 	aliveWG  sync.WaitGroup
+	loopWG   sync.WaitGroup
+
+	onceMu   sync.Mutex
+	stopping bool
+	onceWG   sync.WaitGroup
 
 	// metaMu 保护 Node 元数据与 ExpireAt 的并发读写。
 	metaMu sync.Mutex
@@ -128,10 +134,11 @@ func NewNodeWithServices(cfg *conf.Conf, repo *cronsun.Repository, coord cronsun
 		delIDs:      make(map[string]bool, 8),
 		killedProcs: make(map[string]bool),
 
-		ttl:    cfg.TTL,
-		done:   make(chan struct{}),
-		ctx:    ctx,
-		cancel: cancel,
+		ttl:      cfg.TTL,
+		done:     make(chan struct{}),
+		loopDone: make(chan struct{}),
+		ctx:      ctx,
+		cancel:   cancel,
 	}
 	return
 }
@@ -150,28 +157,41 @@ func (n *Node) Register() (err error) {
 	return n.set()
 }
 
+const nodeDBTimeout = 5 * time.Second
+
+// dbContext 为节点侧单次数据库调用附加超时，避免慢查询阻塞对账/心跳/指令轮询。
+func (n *Node) dbContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(n.nodeContext(), nodeDBTimeout)
+}
+
 func (n *Node) existPresence() (int, error) {
 	repo := n.repository()
 	if repo == nil || repo.Nodes == nil {
 		return -1, cronsun.ErrNotInitialized
 	}
-	node, err := repo.Nodes.Get(n.nodeContext(), n.ID)
+	ctx, cancel := n.dbContext()
+	defer cancel()
+	node, err := repo.Nodes.Get(ctx, n.ID)
 	if err != nil {
 		if errors.Is(err, cronsun.ErrNotFound) {
 			return -1, nil
 		}
 		return -1, err
 	}
-	if !node.ExpireAt.After(time.Now()) {
+	if !node.ExpireAt.After(time.Now().UTC()) {
 		return -1, nil
+	}
+	if node.IP != "" && n.IP != "" && node.IP != n.IP || node.Hostname != "" && n.Hostname != "" && node.Hostname != n.Hostname {
+		log.Warnf("node[%s] 可能被多台机器共享 UUIDFile：记录为 ip=%s hostname=%s，当前为 ip=%s hostname=%s",
+			n.ID, node.IP, node.Hostname, n.IP, n.Hostname)
 	}
 	pid, err := strconv.Atoi(node.PID)
 	if err != nil {
-		return -1, nil //nolint:nilerr // 历史脏 PID 视为未注册
+		return -1, nil // 历史脏 PID 视为未注册
 	}
 	p, err := os.FindProcess(pid)
 	if err != nil {
-		return -1, nil //nolint:nilerr // 无法查询本机进程时视为未注册
+		return -1, nil // 无法查询本机进程时视为未注册
 	}
 	if p != nil && p.Signal(syscall.Signal(0)) == nil {
 		return pid, nil
@@ -185,10 +205,12 @@ func (n *Node) set() error {
 		return cronsun.ErrNotInitialized
 	}
 	n.metaMu.Lock()
-	n.ExpireAt = time.Now().Add(time.Duration(n.ttl+2) * time.Second)
+	n.ExpireAt = time.Now().UTC().Add(time.Duration(n.ttl+2) * time.Second)
 	cp := *n.Node
 	n.metaMu.Unlock()
-	if err := repo.Nodes.Upsert(n.nodeContext(), &cp); err != nil {
+	ctx, cancel := n.dbContext()
+	defer cancel()
+	if err := repo.Nodes.Upsert(ctx, &cp); err != nil {
 		return err
 	}
 	n.writePIDFile()
@@ -264,18 +286,20 @@ func (n *Node) keepAlive() {
 			ok := false
 			repo := n.repository()
 			if repo != nil && repo.Nodes != nil {
-				expireAt := time.Now().Add(time.Duration(n.ttl+2) * time.Second)
-				touched, err := repo.Nodes.Touch(n.nodeContext(), n.ID, expireAt)
+				expireAt := time.Now().UTC().Add(time.Duration(n.ttl+2) * time.Second)
+				ctx, cancel := n.dbContext()
+				touched, err := repo.Nodes.Touch(ctx, n.ID, expireAt)
 				if err != nil {
 					log.Warnf("%s touch node err: %s, try to reset...", n.String(), err.Error())
 				} else if touched {
 					ok = true
 					if coord := n.coordinator(); coord != nil {
-						if err := coord.RefreshProcs(n.nodeContext(), n.ID); err != nil {
+						if err := coord.RefreshProcs(ctx, n.ID); err != nil {
 							log.Warnf("%s refresh procs err: %s", n.String(), err.Error())
 						}
 					}
 				}
+				cancel()
 			}
 			if ok {
 				timer.Reset(duration)
@@ -296,11 +320,12 @@ func (n *Node) keepAlive() {
 }
 
 func (n *Node) addJob(job *cronsun.Job, notice bool) {
-	delete(n.delIDs, job.ID)
+	key := jobRuntimeKey(job)
+	delete(n.delIDs, key)
 	n.link.addJob(job)
 
 	if job.IsRunOn(n.ID, n.groups) {
-		n.jobs[job.ID] = job
+		n.jobs[key] = job
 	}
 
 	cmds := job.Cmds(n.ID, n.groups)
@@ -313,21 +338,21 @@ func (n *Node) addJob(job *cronsun.Job, notice bool) {
 	}
 }
 
-func (n *Node) delJob(id string) {
-	n.delIDs[id] = true
-	if job, ok := n.jobs[id]; ok {
-		delete(n.jobs, id)
-		n.delCmdsForJob(id)
+func (n *Node) delJob(key string) {
+	n.delIDs[key] = true
+	if job, ok := n.jobs[key]; ok {
+		delete(n.jobs, key)
+		n.delCmdsForJob(key)
 		n.link.delJob(job)
 	}
 	// 清理任务未在本节点执行时遗留的链接，避免分组变更时出现脏数据。
-	n.delJobID(id)
+	n.delJobID(key)
 }
 
-func (n *Node) delCmdsForJob(id string) {
+func (n *Node) delCmdsForJob(key string) {
 	var stale []*cronsun.Cmd
 	for _, cmd := range n.cmds {
-		if cmd.Job != nil && cmd.Job.ID == id {
+		if cmd.Job != nil && jobRuntimeKey(cmd.Job) == key {
 			stale = append(stale, cmd)
 		}
 	}
@@ -336,17 +361,18 @@ func (n *Node) delCmdsForJob(id string) {
 	}
 }
 
-func (n *Node) removeJobRuntime(id string, job *cronsun.Job) {
-	delete(n.jobs, id)
-	n.delCmdsForJob(id)
+func (n *Node) removeJobRuntime(key string, job *cronsun.Job) {
+	delete(n.jobs, key)
+	n.delCmdsForJob(key)
 	if job != nil {
 		n.link.delJob(job)
 	}
 }
 
 func (n *Node) modJob(job *cronsun.Job) {
-	delete(n.delIDs, job.ID)
-	oJob, ok := n.jobs[job.ID]
+	key := jobRuntimeKey(job)
+	delete(n.delIDs, key)
+	oJob, ok := n.jobs[key]
 	// 之前此任务没有在当前结点执行，直接增加任务
 	if !ok {
 		n.addJob(job, true)
@@ -509,14 +535,17 @@ func (n *Node) modGroup(g *cronsun.Group) {
 	n.groupRmNode(g, oGroup)
 }
 
-func (n *Node) delGroupJob(gid, jid string) {
-	n.link.delGroupJob(gid, jid)
-	if !n.hasJob(jid) {
-		delete(n.delIDs, jid)
+func (n *Node) delGroupJob(gid, jkey string) {
+	n.link.delGroupJob(gid, jkey)
+	if !n.hasJob(jkey) {
+		delete(n.delIDs, jkey)
 	}
 }
 
 func (n *Node) groupAddNode(g *cronsun.Group) {
+	if g == nil {
+		return
+	}
 	n.groups[g.ID] = g
 	jls := n.link[g.ID]
 	if len(jls) == 0 {
@@ -524,31 +553,40 @@ func (n *Node) groupAddNode(g *cronsun.Group) {
 	}
 
 	var err error
-	for jid, jl := range jls {
-		job, ok := n.jobs[jid]
+	for jkey, jl := range jls {
+		job, ok := n.jobs[jkey]
 		if !ok {
 			// job 已删除
-			if n.delIDs[jid] {
-				n.delGroupJob(g.ID, jid)
+			if n.delIDs[jkey] {
+				n.delGroupJob(g.ID, jkey)
 				continue
 			}
 
-			if job, err = n.repository().Jobs.Get(n.nodeContext(), jl.gname, jid); err != nil {
-				log.Warnf("get job[%s][%s] err: %s", jl.gname, jid, err.Error())
-				n.delGroupJob(g.ID, jid)
+			repo := n.repository()
+			if repo == nil || repo.Jobs == nil {
+				log.Warnf("get job[%s][%s] err: %s", jl.gname, jl.jobID, cronsun.ErrNotInitialized.Error())
+				n.delGroupJob(g.ID, jkey)
+				continue
+			}
+			ctx, cancel := n.dbContext()
+			job, err = repo.Jobs.Get(ctx, jl.gname, jl.jobID)
+			cancel()
+			if err != nil {
+				log.Warnf("get job[%s][%s] err: %s", jl.gname, jl.jobID, err.Error())
+				n.delGroupJob(g.ID, jkey)
 				continue
 			}
 
 			if err = job.Valid(); err != nil {
-				log.Warnf("invalid job[%s][%s]: %s", jl.gname, jid, err.Error())
-				n.delGroupJob(g.ID, jid)
+				log.Warnf("invalid job[%s][%s]: %s", jl.gname, jl.jobID, err.Error())
+				n.delGroupJob(g.ID, jkey)
 				continue
 			}
 
 			job.Normalize()
-			delete(n.delIDs, jid)
+			delete(n.delIDs, jkey)
 			job.Init(n.ID, n.Hostname, n.IP)
-			n.jobs[jid] = job
+			n.jobs[jkey] = job
 		}
 
 		cmds := job.Cmds(n.ID, n.groups)
@@ -565,11 +603,11 @@ func (n *Node) groupRmNode(g, og *cronsun.Group) {
 		return
 	}
 
-	for jid := range jls {
-		job, ok := n.jobs[jid]
+	for jkey := range jls {
+		job, ok := n.jobs[jkey]
 		// 之前此任务没有在当前结点执行
 		if !ok {
-			n.delGroupJob(g.ID, jid)
+			n.delGroupJob(g.ID, jkey)
 			continue
 		}
 
@@ -629,6 +667,8 @@ func (n *Node) instructionLoop() {
 		select {
 		case <-n.done:
 			return
+		case <-n.loopDone:
+			return
 		case <-n.nodeContext().Done():
 			return
 		case <-ticker.C:
@@ -644,7 +684,9 @@ func (n *Node) pollInstructions() {
 		return
 	}
 	if !n.instrReady {
-		id, err := coord.LatestInstructionID(n.nodeContext())
+		ctx, cancel := n.dbContext()
+		id, err := coord.LatestInstructionID(ctx)
+		cancel()
 		if err != nil {
 			log.Warnf("%s get instruction cursor err: %s", n.String(), err.Error())
 			return
@@ -654,7 +696,9 @@ func (n *Node) pollInstructions() {
 		return
 	}
 	for {
-		list, err := coord.PollInstructions(n.nodeContext(), n.instrCursor, 200)
+		ctx, cancel := n.dbContext()
+		list, err := coord.PollInstructions(ctx, n.instrCursor, 200)
+		cancel()
 		if err != nil {
 			log.Warnf("%s poll instructions err: %s", n.String(), err.Error())
 			return
@@ -696,15 +740,34 @@ func (n *Node) handleOnce(ev cronsun.OnceEvent) {
 		return
 	}
 
+	key := jobKey(ev.Group, ev.JobID)
 	n.mu.RLock()
-	job, ok := n.jobs[ev.JobID]
+	job, ok := n.jobs[key]
+	if !ok && ev.Group == "" {
+		for _, candidate := range n.jobs {
+			if candidate.ID == ev.JobID {
+				job, ok = candidate, true
+				break
+			}
+		}
+	}
 	runnable := ok && job.IsRunOn(n.ID, n.groups)
 	n.mu.RUnlock()
 	if !runnable {
 		return
 	}
 
-	go job.RunWithRecovery()
+	n.onceMu.Lock()
+	if n.stopping {
+		n.onceMu.Unlock()
+		return
+	}
+	n.onceWG.Add(1)
+	n.onceMu.Unlock()
+	go func() {
+		defer n.onceWG.Done()
+		job.RunWithRecovery()
+	}()
 }
 
 // procLoop 轮询本节点执行中任务，发现标记为 Killed 的进程后终止它。
@@ -714,6 +777,8 @@ func (n *Node) procLoop() {
 	for {
 		select {
 		case <-n.done:
+			return
+		case <-n.loopDone:
 			return
 		case <-n.nodeContext().Done():
 			return
@@ -728,7 +793,9 @@ func (n *Node) pollKilledProcs() {
 	if coord == nil {
 		return
 	}
-	procs, err := coord.ListProcs(n.nodeContext(), n.ID)
+	ctx, cancel := n.dbContext()
+	procs, err := coord.ListProcs(ctx, n.ID)
+	cancel()
 	if err != nil {
 		log.Warnf("%s list procs err: %s", n.String(), err.Error())
 		return
@@ -763,35 +830,79 @@ func (n *Node) reconcileLoop() {
 		select {
 		case <-n.done:
 			return
+		case <-n.loopDone:
+			return
 		case <-n.nodeContext().Done():
 			return
 		case <-ticker.C:
-			if err := n.reconcile(); err != nil {
-				log.Warnf("%s reconcile err: %s", n.String(), err.Error())
+			start := time.Now()
+			reconcileErr := n.reconcile()
+			cronsun.RecordReconcile(time.Since(start), reconcileErr)
+			if reconcileErr != nil {
+				log.Warnf("%s reconcile err: %s", n.String(), reconcileErr.Error())
 			}
 		}
 	}
 }
 
+// sameJobConfig 比较节点的任务配置内容（忽略运行期平均值/版本号等易变字段），
+// 用于识别“删除后以相同 Version 重建”等版本号未变化但内容已变的场景。
+func sameJobConfig(a, b *cronsun.Job) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.ID != b.ID || a.Group != b.Group || a.Name != b.Name ||
+		a.Command != b.Command || a.User != b.User || a.Pause != b.Pause ||
+		a.Timeout != b.Timeout || a.Parallels != b.Parallels ||
+		a.Retry != b.Retry || a.Interval != b.Interval || a.Kind != b.Kind ||
+		a.FailNotify != b.FailNotify || a.LogExpiration != b.LogExpiration {
+		return false
+	}
+	if !slices.Equal(a.To, b.To) || len(a.Rules) != len(b.Rules) {
+		return false
+	}
+	for i := range a.Rules {
+		ra, rb := a.Rules[i], b.Rules[i]
+		if ra == nil || rb == nil {
+			if ra != rb {
+				return false
+			}
+			continue
+		}
+		if ra.ID != rb.ID || ra.Timer != rb.Timer ||
+			!slices.Equal(ra.NodeIDs, rb.NodeIDs) ||
+			!slices.Equal(ra.GroupIDs, rb.GroupIDs) ||
+			!slices.Equal(ra.ExcludeNodeIDs, rb.ExcludeNodeIDs) {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) reconcileSnapshot(repo *cronsun.Repository) ([]*cronsun.Group, []*cronsun.Job, error) {
+	ctx, cancel := n.dbContext()
+	defer cancel()
+	groupList, err := repo.Groups.List(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	rawJobs, err := repo.Jobs.List(ctx, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return groupList, rawJobs, nil
+}
+
 // reconcile 以数据库为准全量对账本节点的分组、任务与定时命令。
 // node 不再消费任务/分组变更事件，而是按 nodeReconcileInterval 周期全量对账，
-// 天然具备自愈能力。
+// 天然具备自愈能力。数据库读取在锁外完成，避免慢查询阻塞指令处理。
 func (n *Node) reconcile() error {
 	repo := n.repository()
 	if repo == nil || repo.Groups == nil || repo.Jobs == nil {
 		return cronsun.ErrNotInitialized
 	}
 
-	// 持锁读取并应用快照，避免与 watcher 事件交错导致旧快照覆盖新状态；
-	// 期间 watcher 事件在通道中排队，释放锁后按顺序应用。
-	n.mu.Lock()
-	defer n.mu.Unlock()
-
-	groupList, err := repo.Groups.List(n.nodeContext())
-	if err != nil {
-		return err
-	}
-	rawJobs, err := repo.Jobs.List(n.nodeContext(), "")
+	groupList, rawJobs, err := n.reconcileSnapshot(repo)
 	if err != nil {
 		return err
 	}
@@ -812,8 +923,11 @@ func (n *Node) reconcile() error {
 			continue
 		}
 		job.Normalize()
-		desiredJobs[job.ID] = job
+		desiredJobs[jobRuntimeKey(job)] = job
 	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
 
 	// 1. 同步分组
 	for id := range n.groups {
@@ -824,7 +938,11 @@ func (n *Node) reconcile() error {
 	for id, g := range desiredGroups {
 		old, ok := n.groups[id]
 		if !ok {
-			n.groupAddNode(g)
+			if g.Included(n.ID) {
+				n.groupAddNode(g)
+			} else {
+				n.addGroup(g)
+			}
 			continue
 		}
 		if old.Version != g.Version || !sameGroup(old, g) {
@@ -833,24 +951,24 @@ func (n *Node) reconcile() error {
 	}
 
 	// 2. 移除本地已删除或不再调度到本节点的任务
-	for id, existing := range n.jobs {
-		job, ok := desiredJobs[id]
+	for key, existing := range n.jobs {
+		job, ok := desiredJobs[key]
 		if !ok {
-			n.delJob(id)
+			n.delJob(key)
 			continue
 		}
 		if !job.IsRunOn(n.ID, n.groups) {
-			n.removeJobRuntime(id, existing)
+			n.removeJobRuntime(key, existing)
 		}
 	}
 
-	// 3. 补齐新增或版本变化的任务
-	for id, job := range desiredJobs {
-		if existing, ok := n.jobs[id]; ok {
+	// 3. 补齐新增或配置变化的任务
+	for key, job := range desiredJobs {
+		if existing, ok := n.jobs[key]; ok {
 			if !job.IsRunOn(n.ID, n.groups) {
 				continue
 			}
-			if existing.Version == job.Version {
+			if existing.Version == job.Version && sameJobConfig(existing, job) {
 				continue
 			}
 			job.Init(n.ID, n.Hostname, n.IP)
@@ -892,20 +1010,45 @@ func (n *Node) Run() (err error) {
 	n.Start()
 
 	n.metaMu.Lock()
-	n.Alived, n.Version, n.UpTime = true, cronsun.Version, time.Now()
+	n.Alived, n.Version, n.UpTime = true, cronsun.Version, time.Now().UTC()
 	n.metaMu.Unlock()
 	n.syncNode()
 
-	n.aliveWG.Go(n.reconcileLoop)
-	n.aliveWG.Go(n.instructionLoop)
-	n.aliveWG.Go(n.procLoop)
+	n.loopWG.Go(n.reconcileLoop)
+	n.loopWG.Go(n.instructionLoop)
+	n.loopWG.Go(n.procLoop)
 	return
+}
+
+func waitGroupTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 // 停止服务
 func (n *Node) Stop(i any) {
 	n.stopOnce.Do(func() {
-		// 先停止调度新任务，并在有限时间内等待已启动的任务收尾。
+		// 1. 先停止指令/对账轮询，避免停止期间再拉取 once 任务或写入状态。
+		if n.loopDone != nil {
+			close(n.loopDone)
+		}
+		n.loopWG.Wait()
+
+		// 2. 禁止启动新的手动任务。
+		n.onceMu.Lock()
+		n.stopping = true
+		n.onceMu.Unlock()
+
+		// 3. 停止调度新任务，并在有限时间内等待已启动的 cron 任务收尾。
 		if n.Cron != nil {
 			stopCtx := n.Cron.Stop()
 			select {
@@ -914,18 +1057,22 @@ func (n *Node) Stop(i any) {
 				log.Warnf("%s stop timeout after %s, running jobs remain", n.String(), nodeStopTimeout)
 			}
 		}
+		// 4. 等待手动执行（once）任务收尾。
+		if !waitGroupTimeout(&n.onceWG, nodeStopTimeout) {
+			log.Warnf("%s wait once jobs timeout after %s", n.String(), nodeStopTimeout)
+		}
 
+		// 5. 停止心跳并等待其退出，最后写回离线状态。
 		if n.done != nil {
 			close(n.done)
 		}
 		if n.cancel != nil {
 			n.cancel()
 		}
-		// 等待心跳、对账与轮询协程退出，避免停止过程中被重新写回在线状态。
 		n.aliveWG.Wait()
 
 		n.metaMu.Lock()
-		n.Alived, n.DownTime = false, time.Now()
+		n.Alived, n.DownTime = false, time.Now().UTC()
 		n.ExpireAt = time.Time{}
 		n.metaMu.Unlock()
 		n.syncNode()

@@ -4,9 +4,12 @@ import (
 	"time"
 
 	"entgo.io/ent"
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
 )
+
+const mysqlDateTime3 = "datetime(3)"
 
 // Job 存储定时任务定义。Rules 与 To 以 JSON 文本保存，便于跨方言迁移。
 type Job struct {
@@ -32,8 +35,8 @@ func (Job) Fields() []ent.Field {
 		field.Text("to").Optional(),
 		field.Int("log_expiration").Default(0),
 		field.Int64("version").Default(1),
-		field.Time("created_at").Default(time.Now).Immutable(),
-		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now),
+		field.Time("created_at").Default(time.Now).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -55,8 +58,8 @@ func (NodeGroup) Fields() []ent.Field {
 		field.String("name").Default(""),
 		field.Text("node_ids").Optional(),
 		field.Int64("version").Default(1),
-		field.Time("created_at").Default(time.Now).Immutable(),
-		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now),
+		field.Time("created_at").Default(time.Now).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -78,12 +81,12 @@ func (Node) Fields() []ent.Field {
 		field.String("ip").MaxLen(64).Default(""),
 		field.String("hostname").MaxLen(255).Default(""),
 		field.String("node_version").Default(""),
-		field.Time("up_time").Optional().Nillable(),
-		field.Time("down_time").Optional().Nillable(),
+		field.Time("up_time").Optional().Nillable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("down_time").Optional().Nillable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 		field.Bool("alived").Default(false),
-		field.Time("expire_at").Optional().Nillable(),
-		field.Time("created_at").Default(time.Now).Immutable(),
-		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now),
+		field.Time("expire_at").Optional().Nillable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("created_at").Default(time.Now).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -112,9 +115,9 @@ func (JobLog) Fields() []ent.Field {
 		field.Text("command").Optional(),
 		field.Text("output").Optional(),
 		field.Bool("success").Default(false),
-		field.Time("begin_time"),
-		field.Time("end_time"),
-		field.Time("cleanup").Optional().Nillable(),
+		field.Time("begin_time").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("end_time").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("cleanup").Optional().Nillable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -149,9 +152,9 @@ func (JobLatestLog) Fields() []ent.Field {
 		field.Text("command").Optional(),
 		field.Text("output").Optional(),
 		field.Bool("success").Default(false),
-		field.Time("begin_time"),
-		field.Time("end_time"),
-		field.Time("cleanup").Optional().Nillable(),
+		field.Time("begin_time").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("end_time").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("cleanup").Optional().Nillable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -179,7 +182,7 @@ func (Account) Fields() []ent.Field {
 		field.Int("status").Default(0),
 		field.String("session").Default(""),
 		field.Bool("unchangeable").Default(false),
-		field.Time("create_time").Default(time.Now),
+		field.Time("create_time").Default(time.Now).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -220,7 +223,7 @@ func (Session) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("session_key").MaxLen(255).NotEmpty(),
 		field.Bytes("data").Optional(),
-		field.Time("expire_at"),
+		field.Time("expire_at").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -240,7 +243,7 @@ func (JobLock) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("lock_key").MaxLen(255).NotEmpty(),
 		field.String("owner").MaxLen(128).NotEmpty(),
-		field.Time("expire_at"),
+		field.Time("expire_at").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -262,9 +265,9 @@ func (Proc) Fields() []ent.Field {
 		field.String("job_group").MaxLen(128).NotEmpty(),
 		field.String("job_id").MaxLen(128).NotEmpty(),
 		field.String("proc_id").MaxLen(64).NotEmpty(),
-		field.Time("start_time"),
+		field.Time("start_time").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 		field.Bool("killed").Default(false),
-		field.Time("expire_at").Optional().Nillable(),
+		field.Time("expire_at").Optional().Nillable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -285,7 +288,7 @@ func (Instruction) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("kind").MaxLen(32).NotEmpty(),
 		field.Text("payload").Optional(),
-		field.Time("created_at").Default(time.Now).Immutable(),
+		field.Time("created_at").Default(time.Now).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 

@@ -220,6 +220,7 @@ func (l *locker) keepAlive() {
 				continue
 			}
 			log.Warnf("lock keep alive err: %s", err.Error())
+			metrics.lockKeepAliveFailed.Add(1)
 			if errors.Is(err, ErrLockLost) {
 				l.markLost()
 				return
@@ -250,7 +251,10 @@ func (l *locker) unlock() {
 	}
 	l.wg.Wait()
 	if l.lock != nil {
-		if err := l.lock.Unlock(context.Background()); err != nil {
+		ctx, cancel := dbContext()
+		err := l.lock.Unlock(ctx)
+		cancel()
+		if err != nil {
 			log.Warnf("unlock err: %s", err.Error())
 		}
 	}
@@ -261,9 +265,16 @@ type Cmd struct {
 	*JobRule
 }
 
-// GetID 方法用于获取当前命令的唯一标识符
+// GetID 方法用于获取当前命令的唯一标识符，包含分组与任务/规则 ID，避免跨组同 ID 碰撞。
 func (c *Cmd) GetID() string {
-	return c.Job.ID + c.JobRule.ID
+	var group, jobID, ruleID string
+	if c.Job != nil {
+		group, jobID = c.Group, c.Job.ID
+	}
+	if c.JobRule != nil {
+		ruleID = c.JobRule.ID
+	}
+	return group + "/" + jobID + "/" + ruleID
 }
 
 func (c *Cmd) snapshot() *Cmd {
@@ -434,12 +445,16 @@ func (c *Cmd) lock() *locker {
 		return nil
 	}
 
-	lock, ok, err := coord.Acquire(context.Background(), c.Job.ID, time.Duration(lk.ttl)*time.Second)
+	ctx, cancel := dbContext()
+	lock, ok, err := coord.Acquire(ctx, jobLockKey(c.Group, c.Job.ID), time.Duration(lk.ttl)*time.Second)
+	cancel()
 	if err != nil {
+		metrics.lockAcquireFailures.Add(1)
 		log.Infof("job[%s] didn't get a lock, err: %s", c.Key(), err.Error())
 		return nil
 	}
 	if !ok {
+		metrics.lockAcquireFailures.Add(1)
 		return nil
 	}
 
@@ -774,10 +789,13 @@ func (j *Job) Check() error {
 
 // 执行结果写入日志仓储
 func (j *Job) Success(t time.Time, out string) {
+	metrics.jobRuns.Add(1)
 	createJobLog(j, t, out, true)
 }
 
 func (j *Job) Fail(t time.Time, msg string) {
+	metrics.jobRuns.Add(1)
+	metrics.jobFailures.Add(1)
 	j.Notify(t, msg)
 	createJobLog(j, t, msg, false)
 }
@@ -808,7 +826,10 @@ func (j *Job) Notify(t time.Time, msg string) {
 		return
 	}
 
-	if err := coord.Notify(context.Background(), j.runOn, &m); err != nil {
+	ctx, cancel := dbContext()
+	err := coord.Notify(ctx, j.runOn, &m)
+	cancel()
+	if err != nil {
 		log.Warnf("job[%s] send notice fail, err: %s", j.Key(), err.Error())
 		return
 	}

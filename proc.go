@@ -98,7 +98,9 @@ func (p *Process) put() (err error) {
 	if coord == nil {
 		return ErrNotInitialized
 	}
-	return coord.PutProc(context.Background(), p)
+	ctx, cancel := dbContext()
+	defer cancel()
+	return coord.PutProc(ctx, p)
 }
 
 func (p *Process) del() error {
@@ -110,7 +112,9 @@ func (p *Process) del() error {
 	if coord == nil {
 		return ErrNotInitialized
 	}
-	return coord.DeleteProc(context.Background(), p)
+	ctx, cancel := dbContext()
+	defer cancel()
+	return coord.DeleteProc(ctx, p)
 }
 
 func (p *Process) Start() {

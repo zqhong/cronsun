@@ -198,18 +198,24 @@ func (a *Authentication) SetPassword(ctx *Context) {
 
 	salt := genSalt()
 	password := encryptPassword(sp.NewPassword, salt)
+	emptySession := ""
 	update := cronsun.AccountUpdate{
 		Salt:     &salt,
 		Password: &password,
+		Session:  &emptySession,
 	}
 
 	if err = cronsun.UpdateAccount(email, update); err != nil {
 		if errors.Is(err, cronsun.ErrNotFound) {
-			outJSONWithCode(ctx.W, http.StatusBadRequest, "User ["+email+"] not found.")
+			outJSONWithCode(ctx.W, http.StatusNotFound, "User ["+email+"] not found.")
 		} else {
 			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		}
 		return
+	}
+	// 密码变更后使旧会话失效，避免已泄露的会话继续有效。
+	if u.Session != "" && sessManager != nil {
+		sessManager.CleanSeesionData(u.Session)
 	}
 
 	outJSONWithCode(ctx.W, http.StatusOK, nil)

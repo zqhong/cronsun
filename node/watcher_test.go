@@ -259,7 +259,7 @@ func TestNodePollInstructionsOnce(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "once-ran")
 	job.Command = "sh -c 'touch " + target + "'"
 	require.NoError(t, job.Valid())
-	n.jobs["job1"] = job
+	n.jobs["g1/job1"] = job
 
 	n.pollInstructions()
 
@@ -376,8 +376,8 @@ func TestNodeRunInitialSyncAndLoops(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, n.Run())
 
-	require.Contains(t, n.jobs, "job1")
-	require.Contains(t, n.cmds, "job1r1")
+	require.Contains(t, n.jobs, "g1/job1")
+	require.Contains(t, n.cmds, "g1/job1/r1")
 	last := store.lastNode()
 	require.NotNil(t, last)
 	assert.True(t, last.Alived)
@@ -462,4 +462,55 @@ func TestNodeKeepAliveTouchesAndRefreshesProcs(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("keepAlive did not stop")
 	}
+}
+
+func TestNodeStopWaitsForOnceJobsAndRejectsNewOnes(t *testing.T) {
+	store := &testNodeStore{}
+	coord := newNodeTestCoordinator()
+	n := newTestNode()
+	n.repo = &cronsun.Repository{Nodes: store}
+	n.coord = coord
+	n.done = make(chan struct{})
+	n.loopDone = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	n.ctx, n.cancel = ctx, cancel
+
+	target := filepath.Join(t.TempDir(), "once-ran")
+	rule := mustTestRule(t, "r1", "0 0 0 1 1 *", nil, []string{"node1"}, nil)
+	job := newTestJob("job1", "g1", rule)
+	job.Command = "sh -c 'sleep 0.2; touch " + target + "'"
+	require.NoError(t, job.Valid())
+	job.Init("node1", "host1", "10.0.0.1")
+	n.jobs["g1/job1"] = job
+
+	n.handleOnce(cronsun.OnceEvent{Group: "g1", JobID: "job1"})
+	time.Sleep(30 * time.Millisecond)
+
+	start := time.Now()
+	stopped := make(chan struct{})
+	go func() {
+		n.Stop(nil)
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+	elapsed := time.Since(start)
+	assert.GreaterOrEqual(t, elapsed, 150*time.Millisecond, "Stop 应等待手动执行任务结束")
+	_, err := os.Stat(target)
+	assert.NoError(t, err, "once 任务在 Stop 返回前应已执行完成")
+
+	// 停止后不应再启动新的手动任务
+	target2 := filepath.Join(t.TempDir(), "once-after-stop")
+	job2 := newTestJob("job1", "g1", rule)
+	job2.Command = "sh -c 'touch " + target2 + "'"
+	require.NoError(t, job2.Valid())
+	job2.Init("node1", "host1", "10.0.0.1")
+	n.jobs["g1/job1"] = job2
+	n.handleOnce(cronsun.OnceEvent{Group: "g1", JobID: "job1"})
+	time.Sleep(100 * time.Millisecond)
+	_, err = os.Stat(target2)
+	assert.True(t, os.IsNotExist(err), "停止过程中不应启动新的 once 任务")
 }

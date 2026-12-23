@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"time"
 
 	"github.com/shunfei/cronsun"
@@ -18,10 +20,19 @@ func (inf *Info) Overview(ctx *Context) {
 
 	const days = 7
 
-	overview.JobExecuted, _ = cronsun.JobLogStat()
+	stat, err := cronsun.JobLogStat()
+	if err != nil && !errors.Is(err, cronsun.ErrNotFound) {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		return
+	}
+	overview.JobExecuted = stat
 	end := time.Now()
 	begin := end.AddDate(0, 0, 1-days)
-	statList, _ := cronsun.JobLogDailyStat(begin, end)
+	statList, err := cronsun.JobLogDailyStat(begin, end)
+	if err != nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		return
+	}
 	statByDate := make(map[string]*cronsun.StatExecuted, len(statList))
 	for _, se := range statList {
 		if se != nil {
@@ -43,11 +54,62 @@ func (inf *Info) Overview(ctx *Context) {
 
 	overview.JobExecutedDaily = list
 	repo := cronsun.DefaultRepository()
-	if repo != nil && repo.Jobs != nil {
-		if total, err := repo.Jobs.Count(context.Background()); err == nil {
-			overview.TotalJobs = total
-		}
+	if repo == nil || repo.Jobs == nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
+		return
 	}
+	total, err := repo.Jobs.Count(context.Background())
+	if err != nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		return
+	}
+	overview.TotalJobs = total
 
 	outJSON(ctx.W, overview)
+}
+
+const (
+	healthStatusKey      = "status"
+	healthErrorKey       = "error"
+	healthStatusOK       = "ok"
+	healthStatusNotReady = "not ready"
+)
+
+// readyzHandler 检查 SQL 依赖可用性，并附带当前心跳活跃节点数，供就绪探针判断。
+func readyzHandler(w http.ResponseWriter, r *http.Request) {
+	storage := cronsun.GetSQLStorage()
+	if storage == nil || storage.DB() == nil {
+		outJSONWithCode(w, http.StatusServiceUnavailable, map[string]string{
+			healthStatusKey: healthStatusNotReady,
+			healthErrorKey:  "sql storage is not initialized",
+		})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := storage.DB().PingContext(ctx); err != nil {
+		outJSONWithCode(w, http.StatusServiceUnavailable, map[string]string{
+			healthStatusKey: healthStatusNotReady,
+			healthErrorKey:  err.Error(),
+		})
+		return
+	}
+	nodesAlive := 0
+	if repo := cronsun.DefaultRepository(); repo != nil && repo.Nodes != nil {
+		nodes, err := repo.Nodes.List(ctx)
+		if err != nil {
+			outJSONWithCode(w, http.StatusServiceUnavailable, map[string]string{
+				healthStatusKey: healthStatusNotReady,
+				healthErrorKey:  err.Error(),
+			})
+			return
+		}
+		now := time.Now().UTC()
+		for _, n := range nodes {
+			if n != nil && n.Alived && n.ExpireAt.After(now) {
+				nodesAlive++
+			}
+		}
+	}
+	outJSONWithCode(w, http.StatusOK, map[string]any{healthStatusKey: healthStatusOK, "nodesAlive": nodesAlive})
 }

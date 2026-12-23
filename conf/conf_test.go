@@ -36,6 +36,9 @@ func TestSQLConfigNormalize(t *testing.T) {
 		assert.Equal(t, "mysql", driver)
 		assert.Contains(t, dsn, "u:p@tcp(db:3307)/cronsun")
 		assert.Contains(t, dsn, "parseTime=true")
+		parsed, err := mysql.ParseDSN(dsn)
+		require.NoError(t, err)
+		assert.Equal(t, time.UTC, parsed.Loc)
 	})
 
 	t.Run("mysql dsn adds parseTime and loc", func(t *testing.T) {
@@ -43,10 +46,10 @@ func TestSQLConfigNormalize(t *testing.T) {
 		_, dsn, err := c.Normalize()
 		require.NoError(t, err)
 		assert.Contains(t, dsn, "parseTime=true")
-		assert.Contains(t, dsn, "loc=Local")
+		assert.Contains(t, dsn, "loc=UTC")
 		parsed, err := mysql.ParseDSN(dsn)
 		require.NoError(t, err)
-		assert.Equal(t, time.Local, parsed.Loc)
+		assert.Equal(t, time.UTC, parsed.Loc)
 	})
 
 	t.Run("mysql dsn keeps explicit loc", func(t *testing.T) {
@@ -200,4 +203,91 @@ func TestExitIsIdempotent(t *testing.T) {
 		Exit(nil)
 		Exit(nil)
 	})
+}
+
+func writeConfFile(t *testing.T, file, ttl string) {
+	t.Helper()
+	data := `{
+		"Node": "/node/",
+		"Ttl": ` + ttl + `,
+		"Sql": {"Driver": "sqlite3", "DSN": "test.db"},
+		"Mail": {"Enable": false}
+	}`
+	require.NoError(t, os.WriteFile(file, []byte(data), 0o600))
+}
+
+func atomicReplaceConf(t *testing.T, file, ttl string) {
+	t.Helper()
+	tmp := file + ".tmp"
+	writeConfFile(t, tmp, ttl)
+	require.NoError(t, os.Rename(tmp, file))
+}
+
+func TestConfWatchReloadsAfterAtomicReplace(t *testing.T) {
+	oldDebounce := confWatchDebounce
+	confWatchDebounce = 40 * time.Millisecond
+	oldCfg := Get()
+	t.Cleanup(func() {
+		confWatchDebounce = oldDebounce
+		Reset()
+		config.Store(oldCfg)
+	})
+
+	file := filepath.Join(t.TempDir(), "base.json")
+	writeConfFile(t, file, "10")
+	Reset()
+	require.NoError(t, Init(file, true))
+
+	// 编辑器/ConfigMap 通过 rename 原子替换文件后仍应触发热加载
+	atomicReplaceConf(t, file, "20")
+	require.Eventually(t, func() bool { return Get().TTL == 20 }, time.Second, 10*time.Millisecond)
+
+	// 替换 inode 后 watch 依然有效，后续变更继续生效
+	atomicReplaceConf(t, file, "30")
+	require.Eventually(t, func() bool { return Get().TTL == 30 }, time.Second, 10*time.Millisecond)
+}
+
+func TestConfWatchDebouncesBurstWrites(t *testing.T) {
+	oldDebounce := confWatchDebounce
+	confWatchDebounce = 80 * time.Millisecond
+	oldCfg := Get()
+	t.Cleanup(func() {
+		confWatchDebounce = oldDebounce
+		Reset()
+		config.Store(oldCfg)
+	})
+
+	file := filepath.Join(t.TempDir(), "base.json")
+	writeConfFile(t, file, "10")
+	Reset()
+	require.NoError(t, Init(file, true))
+
+	// 连续多次写入应合并为一次重载
+	atomicReplaceConf(t, file, "11")
+	time.Sleep(5 * time.Millisecond)
+	atomicReplaceConf(t, file, "12")
+	time.Sleep(5 * time.Millisecond)
+	atomicReplaceConf(t, file, "13")
+	require.Eventually(t, func() bool { return Get().TTL == 13 }, time.Second, 10*time.Millisecond)
+}
+
+func TestConfWatchStopsAfterExit(t *testing.T) {
+	oldDebounce := confWatchDebounce
+	confWatchDebounce = 20 * time.Millisecond
+	oldCfg := Get()
+	t.Cleanup(func() {
+		confWatchDebounce = oldDebounce
+		Reset()
+		config.Store(oldCfg)
+	})
+
+	file := filepath.Join(t.TempDir(), "base.json")
+	writeConfFile(t, file, "10")
+	Reset()
+	require.NoError(t, Init(file, true))
+
+	Exit(nil)
+	atomicReplaceConf(t, file, "99")
+	time.Sleep(120 * time.Millisecond)
+	assert.Equal(t, int64(10), Get().TTL, "Exit 后 watcher 应停止，不再热加载")
 }

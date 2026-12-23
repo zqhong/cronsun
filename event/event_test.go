@@ -1,6 +1,7 @@
 package event
 
 import (
+	"sync"
 	"testing"
 
 	. "github.com/smartystreets/goconvey/convey"
@@ -45,4 +46,35 @@ func TestEvent(t *testing.T) {
 			So(len(Events[EXIT]), ShouldEqual, 1)
 		})
 	})
+}
+
+func TestEventConcurrentAccess(t *testing.T) {
+	// 清理前序用例遗留的全局事件处理器，避免并发 EmitAll 触发其非线程安全状态。
+	_ = OffAll(EXIT)
+	const name = "concurrent-test"
+	t.Cleanup(func() { _ = OffAll(name) })
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			_ = On(name, func(any) {})
+		}()
+		go func() {
+			defer wg.Done()
+			Emit(name, nil)
+		}()
+		go func() {
+			defer wg.Done()
+			_ = OffAll("concurrent-temp")
+		}()
+		go func() {
+			defer wg.Done()
+			EmitAll(nil)
+		}()
+	}
+	wg.Wait()
+	if err := OffAll(name); err != nil {
+		t.Fatal(err)
+	}
 }

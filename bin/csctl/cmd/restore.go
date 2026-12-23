@@ -65,11 +65,12 @@ const maxRestoreValueSize uint32 = 64 << 20
 func restoreKvs(r io.Reader, kind string, repo *cronsun.Repository) error {
 	var keyLenBuf [2]byte
 	var valLenBuf [4]byte
+	var errs []error
 	for {
 		// read length of key
 		n, err := io.ReadFull(r, keyLenBuf[:])
 		if errors.Is(err, io.EOF) && n == 0 {
-			return nil
+			return errors.Join(errs...)
 		}
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			return errors.New("unexpected data, the file may be broken")
@@ -101,10 +102,7 @@ func restoreKvs(r io.Reader, kind string, repo *cronsun.Repository) error {
 		}
 
 		if err := restoreEntry(kind, string(key), value, repo); err != nil {
-			fmt.Println("[Error] restore err:", err)
-			fmt.Println("\tKind: ", kind)
-			fmt.Println("\tKey: ", string(key))
-			fmt.Println("\tValue: ", string(value))
+			errs = append(errs, fmt.Errorf("restore kind=%s key=%s: %w", kind, string(key), err))
 		}
 	}
 }

@@ -43,7 +43,7 @@ func (l *sqlLock) KeepAlive(ctx context.Context) error {
 	if l.released {
 		return errors.New("lock has been released")
 	}
-	now := time.Now()
+	now := time.Now().UTC()
 	newExpire := now.Add(l.ttl)
 	query := rebind(l.coord.backend.dialect,
 		"UPDATE job_locks SET expire_at = ? WHERE lock_key = ? AND owner = ? AND expire_at > ?")
@@ -79,7 +79,7 @@ func (c *sqlCoordinator) Acquire(ctx context.Context, key string, ttl time.Durat
 		return nil, false, errors.New("lock ttl must be positive")
 	}
 	fullKey := conf.Get().Lock + key
-	now := time.Now()
+	now := time.Now().UTC()
 	expireAt := now.Add(ttl)
 	owner := newRecordID()
 
@@ -261,15 +261,15 @@ func (c *sqlCoordinator) GetProc(ctx context.Context, p *Process) (*Process, err
 		}
 		return nil, err
 	}
-	if isExpired(e.ExpireAt, time.Now()) {
-		_ = c.expireProc(ctx, e, time.Now())
+	if isExpired(e.ExpireAt, time.Now().UTC()) {
+		_ = c.expireProc(ctx, e, time.Now().UTC())
 		return nil, ErrNotFound
 	}
 	return procFromEnt(e), nil
 }
 
 func (c *sqlCoordinator) ListProcs(ctx context.Context, nodeID string) ([]*Process, error) {
-	now := time.Now()
+	now := time.Now().UTC()
 	q := c.backend.client.Proc.Query().
 		Where(proc.Or(proc.ExpireAtIsNil(), proc.ExpireAtGT(now)))
 	if nodeID != "" {
@@ -295,7 +295,7 @@ func (c *sqlCoordinator) PutProc(ctx context.Context, p *Process) error {
 	if p == nil {
 		return errors.New("nil process")
 	}
-	expireAt := procExpireAt(time.Now())
+	expireAt := procExpireAt(time.Now().UTC())
 	k := procKeyFromProcess(p)
 	return retryUniqueWrite(func() error {
 		tx, err := c.backend.client.Tx(ctx)
@@ -312,7 +312,7 @@ func (c *sqlCoordinator) PutProc(ctx context.Context, p *Process) error {
 				SetJobGroup(p.Group).
 				SetJobID(p.JobID).
 				SetProcID(p.ID).
-				SetStartTime(p.Time).
+				SetStartTime(utcTime(p.Time)).
 				SetKilled(p.Killed).
 				SetNillableExpireAt(expireAt).
 				Save(ctx)
@@ -320,7 +320,7 @@ func (c *sqlCoordinator) PutProc(ctx context.Context, p *Process) error {
 			return err
 		default:
 			update := tx.Proc.UpdateOneID(existing.ID).
-				SetStartTime(p.Time).
+				SetStartTime(utcTime(p.Time)).
 				SetKilled(p.Killed)
 			if expireAt != nil {
 				update.SetExpireAt(*expireAt)
@@ -353,7 +353,7 @@ func (c *sqlCoordinator) expireProc(ctx context.Context, e *ent.Proc, now time.T
 }
 
 func (c *sqlCoordinator) CountRunning(ctx context.Context, nodeID, group, jobID string) (int64, error) {
-	now := time.Now()
+	now := time.Now().UTC()
 	n, err := c.backend.client.Proc.Query().
 		Where(
 			proc.NodeIDEQ(nodeID),
@@ -376,14 +376,14 @@ func (c *sqlCoordinator) RefreshProcs(ctx context.Context, nodeID string) error 
 		_, err := c.backend.db.ExecContext(ctx, query, nodeID)
 		return err
 	}
-	expireAt := time.Now().Add(time.Duration(ttl+2) * time.Second)
+	expireAt := time.Now().UTC().Add(time.Duration(ttl+2) * time.Second)
 	query := rebind(c.backend.dialect, "UPDATE procs SET expire_at = ? WHERE node_id = ?")
 	_, err := c.backend.db.ExecContext(ctx, query, expireAt, nodeID)
 	return err
 }
 
 func (c *sqlCoordinator) expireAll(ctx context.Context) {
-	now := time.Now()
+	now := time.Now().UTC()
 
 	procs, err := c.backend.client.Proc.Query().
 		Where(proc.ExpireAtNotNil(), proc.ExpireAtLTE(now)).

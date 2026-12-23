@@ -1,6 +1,7 @@
 package web
 
 import (
+	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -33,7 +34,7 @@ func initRouters() (s *http.Server, err error) {
 	h = NewBaseHandler(authHandler.DeleteAuthSession)
 	subrouter.Handle("/session", h).Methods("DELETE")
 
-	h = NewBaseHandler(authHandler.SetPassword)
+	h = NewAuthHandler(authHandler.SetPassword, cronsun.Reporter)
 	subrouter.Handle("/user/setpwd", h).Methods("POST")
 
 	h = NewAdminAuthHandler(adminHandler.GetAccount)
@@ -112,6 +113,12 @@ func initRouters() (s *http.Server, err error) {
 	subrouter.Handle("/configurations", h).Methods("GET")
 
 	r.PathPrefix("/ui/").Handler(http.StripPrefix("/ui/", newEmbeddedFileServer("", "index.html")))
+
+	// 健康检查：无需鉴权，供负载均衡/Kubernetes 探针使用。
+	r.HandleFunc("/healthz", healthzHandler).Methods("GET")
+	r.HandleFunc("/readyz", readyzHandler).Methods("GET")
+	r.HandleFunc("/metrics", metricsHandler).Methods("GET")
+
 	r.NotFoundHandler = NewBaseHandler(notFoundHandler)
 
 	s = &http.Server{
@@ -131,6 +138,12 @@ func newEmbeddedFileServer(prefix, index string) *embeddedFileServer {
 	return &embeddedFileServer{Prefix: prefix, IndexFile: index}
 }
 
+func setAssetContentType(w http.ResponseWriter, assetPath string) {
+	if ct := mime.TypeByExtension(path.Ext(assetPath)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+}
+
 func (s *embeddedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fp := path.Clean(s.Prefix + r.URL.Path)
 	if fp == "." {
@@ -139,8 +152,12 @@ func (s *embeddedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fp = strings.TrimLeft(fp, "/")
 	}
 
-	b, err := Asset(fp)
-	if err == nil {
+	if b, err := Asset(fp); err == nil {
+		if fp == "" {
+			setAssetContentType(w, s.IndexFile)
+		} else {
+			setAssetContentType(w, fp)
+		}
 		_, _ = w.Write(b)
 		return
 	}
@@ -150,13 +167,22 @@ func (s *embeddedFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	fp += s.IndexFile
 
-	b, err = Asset(fp)
-	if err == nil {
+	if b, err := Asset(fp); err == nil {
+		setAssetContentType(w, fp)
 		_, _ = w.Write(b)
 		return
 	}
 
 	_notFoundHandler(w, r)
+}
+
+func healthzHandler(w http.ResponseWriter, _ *http.Request) {
+	outJSONWithCode(w, http.StatusOK, map[string]string{healthStatusKey: healthStatusOK})
+}
+
+func metricsHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	_, _ = w.Write([]byte(cronsun.PrometheusMetrics(r.Context())))
 }
 
 func notFoundHandler(c *Context) {

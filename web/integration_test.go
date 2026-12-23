@@ -48,6 +48,8 @@ func setupAndRun(m *testing.M) (int, error) {
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	dbFile := filepath.Join(tmpDir, "cronsun.db")
+	sqlDriver := envOr("TEST_SQL_DRIVER", "sqlite3")
+	sqlDSN := envOr("TEST_SQL_DSN", dbFile)
 	cfg := map[string]any{
 		"Web": map[string]any{
 			"BindAddr": "127.0.0.1:0",
@@ -76,8 +78,8 @@ func setupAndRun(m *testing.M) (int, error) {
 		"ProcReq":    5,
 		"LockTtl":    600,
 		"Sql": map[string]any{
-			"Driver": "sqlite3",
-			"DSN":    dbFile,
+			"Driver": sqlDriver,
+			"DSN":    sqlDSN,
 		},
 		"Mail": map[string]any{
 			"Enable":    false,
@@ -101,7 +103,10 @@ func setupAndRun(m *testing.M) (int, error) {
 	}
 
 	if err := cronsun.Init(confFile, false); err != nil {
-		return 1, fmt.Errorf("initialize cronsun with sqlite(%s): %w", dbFile, err)
+		return 1, fmt.Errorf("initialize cronsun with %s(%s): %w", sqlDriver, sqlDSN, err)
+	}
+	if err := cronsun.GetSQLStorage().Reset(context.Background()); err != nil {
+		return 1, fmt.Errorf("reset sql storage: %w", err)
 	}
 	EnsureJobLogIndex()
 
@@ -123,17 +128,6 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
-}
-
-func splitCSV(s string) []string {
-	parts := strings.Split(s, ",")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 type apiResponse struct {

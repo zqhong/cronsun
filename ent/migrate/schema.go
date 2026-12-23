@@ -19,7 +19,7 @@ var (
 		{Name: "status", Type: field.TypeInt, Default: 0},
 		{Name: "session", Type: field.TypeString, Default: ""},
 		{Name: "unchangeable", Type: field.TypeBool, Default: false},
-		{Name: "create_time", Type: field.TypeTime},
+		{Name: "create_time", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// AccountsTable holds the schema information for the "accounts" table.
 	AccountsTable = &schema.Table{
@@ -44,7 +44,7 @@ var (
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "kind", Type: field.TypeString, Size: 32},
 		{Name: "payload", Type: field.TypeString, Nullable: true, Size: 2147483647},
-		{Name: "created_at", Type: field.TypeTime},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// InstructionsTable holds the schema information for the "instructions" table.
 	InstructionsTable = &schema.Table{
@@ -84,8 +84,8 @@ var (
 		{Name: "to", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "log_expiration", Type: field.TypeInt, Default: 0},
 		{Name: "version", Type: field.TypeInt64, Default: 1},
-		{Name: "created_at", Type: field.TypeTime},
-		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// JobsTable holds the schema information for the "jobs" table.
 	JobsTable = &schema.Table{
@@ -120,9 +120,9 @@ var (
 		{Name: "command", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "output", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "success", Type: field.TypeBool, Default: false},
-		{Name: "begin_time", Type: field.TypeTime},
-		{Name: "end_time", Type: field.TypeTime},
-		{Name: "cleanup", Type: field.TypeTime, Nullable: true},
+		{Name: "begin_time", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "end_time", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "cleanup", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// JobLatestLogsTable holds the schema information for the "job_latest_logs" table.
 	JobLatestLogsTable = &schema.Table{
@@ -157,7 +157,7 @@ var (
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "lock_key", Type: field.TypeString, Size: 255},
 		{Name: "owner", Type: field.TypeString, Size: 128},
-		{Name: "expire_at", Type: field.TypeTime},
+		{Name: "expire_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// JobLocksTable holds the schema information for the "job_locks" table.
 	JobLocksTable = &schema.Table{
@@ -191,9 +191,9 @@ var (
 		{Name: "command", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "output", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "success", Type: field.TypeBool, Default: false},
-		{Name: "begin_time", Type: field.TypeTime},
-		{Name: "end_time", Type: field.TypeTime},
-		{Name: "cleanup", Type: field.TypeTime, Nullable: true},
+		{Name: "begin_time", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "end_time", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "cleanup", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// JobLogsTable holds the schema information for the "job_logs" table.
 	JobLogsTable = &schema.Table{
@@ -246,12 +246,12 @@ var (
 		{Name: "ip", Type: field.TypeString, Size: 64, Default: ""},
 		{Name: "hostname", Type: field.TypeString, Size: 255, Default: ""},
 		{Name: "node_version", Type: field.TypeString, Default: ""},
-		{Name: "up_time", Type: field.TypeTime, Nullable: true},
-		{Name: "down_time", Type: field.TypeTime, Nullable: true},
+		{Name: "up_time", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "down_time", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 		{Name: "alived", Type: field.TypeBool, Default: false},
-		{Name: "expire_at", Type: field.TypeTime, Nullable: true},
-		{Name: "created_at", Type: field.TypeTime},
-		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "expire_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// NodesTable holds the schema information for the "nodes" table.
 	NodesTable = &schema.Table{
@@ -278,8 +278,8 @@ var (
 		{Name: "name", Type: field.TypeString, Default: ""},
 		{Name: "node_ids", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "version", Type: field.TypeInt64, Default: 1},
-		{Name: "created_at", Type: field.TypeTime},
-		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// NodeGroupsTable holds the schema information for the "node_groups" table.
 	NodeGroupsTable = &schema.Table{
@@ -301,9 +301,9 @@ var (
 		{Name: "job_group", Type: field.TypeString, Size: 128},
 		{Name: "job_id", Type: field.TypeString, Size: 128},
 		{Name: "proc_id", Type: field.TypeString, Size: 64},
-		{Name: "start_time", Type: field.TypeTime},
+		{Name: "start_time", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 		{Name: "killed", Type: field.TypeBool, Default: false},
-		{Name: "expire_at", Type: field.TypeTime, Nullable: true},
+		{Name: "expire_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// ProcsTable holds the schema information for the "procs" table.
 	ProcsTable = &schema.Table{
@@ -333,7 +333,7 @@ var (
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "session_key", Type: field.TypeString, Size: 255},
 		{Name: "data", Type: field.TypeBytes, Nullable: true},
-		{Name: "expire_at", Type: field.TypeTime},
+		{Name: "expire_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 	}
 	// SessionsTable holds the schema information for the "sessions" table.
 	SessionsTable = &schema.Table{

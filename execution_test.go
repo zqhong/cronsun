@@ -451,7 +451,7 @@ func TestCmdRun(t *testing.T) {
 		cmd.Run()
 
 		assert.Empty(t, *records)
-		assert.Equal(t, []string{"job1"}, coord.acquireKeys)
+		assert.Equal(t, []string{"default/job1"}, coord.acquireKeys)
 		assert.Empty(t, coord.locks)
 	})
 
@@ -466,7 +466,7 @@ func TestCmdRun(t *testing.T) {
 		cmd.Run()
 
 		assert.Empty(t, *records)
-		assert.Equal(t, []string{"job1"}, coord.acquireKeys)
+		assert.Equal(t, []string{"default/job1"}, coord.acquireKeys)
 		assert.Empty(t, coord.locks)
 	})
 
@@ -481,7 +481,7 @@ func TestCmdRun(t *testing.T) {
 
 		require.Len(t, *records, 1)
 		assert.True(t, (*records)[0].success)
-		assert.Equal(t, []string{"job1"}, coord.acquireKeys)
+		assert.Equal(t, []string{"default/job1"}, coord.acquireKeys)
 		require.Len(t, coord.acquireTTLs, 1)
 		assert.Equal(t, 2*time.Second, coord.acquireTTLs[0])
 
@@ -520,7 +520,7 @@ func TestCmdRun(t *testing.T) {
 
 		require.Len(t, *records, 1)
 		assert.True(t, (*records)[0].success)
-		assert.Equal(t, []string{"job1"}, coord.acquireKeys)
+		assert.Equal(t, []string{"default/job1"}, coord.acquireKeys)
 		require.Len(t, coord.acquireTTLs, 1)
 		assert.Equal(t, 1*time.Second, coord.acquireTTLs[0])
 

@@ -1,13 +1,27 @@
 package cronsun
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/shunfei/cronsun/conf"
 )
+
+// defaultDBTimeout 为后台协调/日志写库调用的默认超时，避免单次 DB 卡死阻塞调度路径。
+const defaultDBTimeout = 5 * time.Second
+
+func dbContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), defaultDBTimeout)
+}
+
+// jobLockKey 是任务分布式锁的组合 key，包含分组以避免跨组相同 job.ID 碰撞。
+func jobLockKey(group, id string) string {
+	return group + "/" + id
+}
 
 var (
 	initialized bool

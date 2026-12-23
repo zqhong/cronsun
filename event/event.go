@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"sync"
 	"syscall"
 )
 
@@ -13,9 +14,14 @@ const (
 	WAIT = "wait"
 )
 
-var Events = make(map[string][]func(any), 2)
+var (
+	Events = make(map[string][]func(any), 2)
+	mu     sync.RWMutex
+)
 
 func On(name string, fs ...func(any)) error {
+	mu.Lock()
+	defer mu.Unlock()
 	evs, ok := Events[name]
 	if !ok {
 		evs = make([]func(any), 0, len(fs))
@@ -39,25 +45,46 @@ func On(name string, fs ...func(any)) error {
 }
 
 func Emit(name string, arg any) {
+	mu.RLock()
 	evs, ok := Events[name]
 	if !ok {
+		mu.RUnlock()
 		return
 	}
+	handlers := make([]func(any), len(evs))
+	copy(handlers, evs)
+	mu.RUnlock()
 
-	for _, f := range evs {
+	for _, f := range handlers {
 		f(arg)
 	}
 }
 
 func EmitAll(arg any) {
-	for _, fs := range Events {
-		for _, f := range fs {
+	mu.RLock()
+	names := make([]string, 0, len(Events))
+	for name := range Events {
+		names = append(names, name)
+	}
+	groups := make([][]func(any), 0, len(names))
+	for _, name := range names {
+		evs := Events[name]
+		handlers := make([]func(any), len(evs))
+		copy(handlers, evs)
+		groups = append(groups, handlers)
+	}
+	mu.RUnlock()
+
+	for _, handlers := range groups {
+		for _, f := range handlers {
 			f(arg)
 		}
 	}
 }
 
 func Off(name string, f func(any)) error {
+	mu.Lock()
+	defer mu.Unlock()
 	evs, ok := Events[name]
 	if !ok || len(evs) == 0 {
 		return fmt.Errorf("envet[%s] doesn't have any funcs", name)
@@ -76,6 +103,8 @@ func Off(name string, f func(any)) error {
 }
 
 func OffAll(name string) error {
+	mu.Lock()
+	defer mu.Unlock()
 	Events[name] = nil
 	return nil
 }

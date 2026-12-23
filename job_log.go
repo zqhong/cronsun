@@ -69,12 +69,12 @@ func GetJobLatestLogList(filter JobLogFilter, opts LogListOptions) (list []*JobL
 	return store.ListLatest(context.Background(), filter, opts)
 }
 
-func GetJobLatestLogListByJobIDs(jobIDs []string) (m map[string]*JobLatestLog, err error) {
+func GetJobLatestLogListByJobs(jobs []JobRef) (m map[string]*JobLatestLog, err error) {
 	store, err := defaultJobLogStore()
 	if err != nil {
 		return nil, err
 	}
-	return store.LatestByJobIDs(context.Background(), jobIDs)
+	return store.LatestByJobs(context.Background(), jobs)
 }
 
 func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
@@ -117,13 +117,19 @@ func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
 	}
 
 	if repo.JobLogs != nil {
-		if err := repo.JobLogs.Create(context.Background(), jl); err != nil {
+		ctx, cancel := dbContext()
+		err := repo.JobLogs.Create(ctx, jl)
+		cancel()
+		if err != nil {
 			log.Errorf(err.Error())
 		}
 	}
 
 	if repo.Stats != nil {
-		if err := repo.Stats.IncrJobStat(context.Background(), time.Now().Format("2006-01-02"), success); err != nil {
+		ctx, cancel := dbContext()
+		err := repo.Stats.IncrJobStat(ctx, time.Now().Format("2006-01-02"), success)
+		cancel()
+		if err != nil {
 			log.Errorf("increase stat.job %s", err.Error())
 		}
 	}
@@ -165,7 +171,9 @@ func CleanupJobLogs(now time.Time, expiration time.Duration) error {
 	if err != nil {
 		return err
 	}
-	return store.Cleanup(context.Background(), now, expiration)
+	ctx, cancel := dbContext()
+	defer cancel()
+	return store.Cleanup(ctx, now, expiration)
 }
 
 func EnsureJobLogIndex() error {

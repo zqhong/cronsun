@@ -98,6 +98,17 @@ type LogNodeRefUpdate struct {
 	IP        string
 }
 
+// JobRef 唯一标识一个任务：同一 job.ID 允许存在于不同 job.Group 中。
+type JobRef struct {
+	Group string
+	ID    string
+}
+
+// Key 返回任务的组合运行期/映射 key。
+func (r JobRef) Key() string {
+	return r.Group + "/" + r.ID
+}
+
 // JobLogStore 负责任务执行日志、最新日志及清理。
 type JobLogStore interface {
 	Get(ctx context.Context, id string) (*JobLog, error)
@@ -105,8 +116,9 @@ type JobLogStore interface {
 	List(ctx context.Context, filter JobLogFilter, opts LogListOptions) (list []*JobLog, total int, err error)
 	// ListLatest 查询每个节点上每个任务的最新日志。
 	ListLatest(ctx context.Context, filter JobLogFilter, opts LogListOptions) (list []*JobLatestLog, total int, err error)
-	// LatestByJobIDs 返回指定任务的最新日志，以 jobId 为 key。
-	LatestByJobIDs(ctx context.Context, jobIDs []string) (map[string]*JobLatestLog, error)
+	// LatestByJobs 返回指定任务的最新日志，以 JobRef.Key()（group + "/" + id）为 key，
+	// 避免不同分组下相同 job.ID 互相覆盖。
+	LatestByJobs(ctx context.Context, jobs []JobRef) (map[string]*JobLatestLog, error)
 	// Create 保存执行日志并更新对应任务的最新日志；日志 ID 为空时由实现生成。
 	Create(ctx context.Context, log *JobLog) error
 	// Cleanup 清理已过期日志。

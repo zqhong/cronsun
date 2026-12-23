@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-gomail/gomail"
@@ -17,7 +18,7 @@ import (
 )
 
 type Noticer interface {
-	Serve()
+	Serve(ctx context.Context)
 	Send(*Message)
 }
 
@@ -33,6 +34,8 @@ type Mail struct {
 	sc      gomail.SendCloser
 	timer   *time.Timer
 	msgChan chan *Message
+	dial    func() (gomail.SendCloser, error)
+	send    func(gomail.Sender, *gomail.Message) error
 }
 
 type dialResult struct {
@@ -40,13 +43,39 @@ type dialResult struct {
 	err error
 }
 
+func mailKeepalive(cf *conf.MailConf) time.Duration {
+	if cf == nil || cf.Keepalive <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(cf.Keepalive) * time.Second
+}
+
+func resetTimer(timer *time.Timer, d time.Duration) {
+	if timer == nil {
+		return
+	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(d)
+}
+
 func NewMail(timeout time.Duration) (*Mail, error) {
 	cf := conf.Get().Mail
+	if cf == nil || cf.Dialer == nil {
+		return nil, errors.New("mail config is required")
+	}
+	return newMailWith(timeout, cf, cf.Dial)
+}
 
+func newMailWith(timeout time.Duration, cf *conf.MailConf, dial func() (gomail.SendCloser, error)) (*Mail, error) {
 	// qq 邮箱的 Auth 出错后， 501 命令超时 2min 才能退出
 	resultCh := make(chan dialResult, 1)
 	go func() {
-		sc, err := cf.Dial()
+		sc, err := dial()
 		resultCh <- dialResult{sc: sc, err: err}
 	}()
 
@@ -72,57 +101,121 @@ func NewMail(timeout time.Duration) (*Mail, error) {
 		cf:      cf,
 		open:    true,
 		sc:      sc,
-		timer:   time.NewTimer(time.Duration(cf.Keepalive) * time.Second),
+		timer:   time.NewTimer(mailKeepalive(cf)),
 		msgChan: make(chan *Message, 8),
+		dial:    dial,
+		send:    func(s gomail.Sender, m *gomail.Message) error { return gomail.Send(s, m) },
 	}, nil
 }
 
-func (m *Mail) Serve() {
-	var err error
+func (m *Mail) closeConn() {
+	if m.sc != nil {
+		if err := m.sc.Close(); err != nil {
+			log.Warnf("close smtp server err: %s", err.Error())
+		}
+	}
+	m.sc = nil
+	m.open = false
+}
+
+func (m *Mail) connect() bool {
+	if m.sc != nil {
+		return true
+	}
+	if m.dial == nil {
+		return false
+	}
+	sc, err := m.dial()
+	if err != nil {
+		log.Warnf("connect smtp server err: %s", err.Error())
+		return false
+	}
+	m.sc = sc
+	m.open = true
+	return true
+}
+
+func (m *Mail) username() string {
+	if m.cf == nil || m.cf.Dialer == nil {
+		return ""
+	}
+	return m.cf.Username
+}
+
+func (m *Mail) fillMessage(sm *gomail.Message, msg *Message) {
+	sm.Reset()
+	sm.SetHeader("From", m.username())
+	sm.SetHeader("To", msg.To...)
+	sm.SetHeader("Subject", msg.Subject)
+	sm.SetBody("text/plain", msg.Body)
+}
+
+func (m *Mail) Serve(ctx context.Context) {
+	if m.timer == nil {
+		m.timer = time.NewTimer(mailKeepalive(m.cf))
+	}
+	defer m.timer.Stop()
+	defer m.closeConn()
+
 	sm := gomail.NewMessage()
+	keepalive := mailKeepalive(m.cf)
+	send := m.send
+	if send == nil {
+		send = func(s gomail.Sender, msg *gomail.Message) error { return gomail.Send(s, msg) }
+	}
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case msg := <-m.msgChan:
-			m.timer.Reset(time.Duration(m.cf.Keepalive) * time.Second)
-			if !m.open {
-				if m.sc, err = m.cf.Dial(); err != nil {
-					log.Warnf("smtp send msg[%+v] err: %s", msg, err.Error())
+			if msg == nil {
+				continue
+			}
+			resetTimer(m.timer, keepalive)
+			if !m.connect() {
+				continue
+			}
+			m.fillMessage(sm, msg)
+			if err := send(m.sc, sm); err != nil {
+				log.Warnf("smtp send msg[%+v] err: %s, try reconnect", msg, err.Error())
+				m.closeConn()
+				if !m.connect() {
 					continue
 				}
-				m.open = true
-			}
-
-			sm.Reset()
-			sm.SetHeader("From", m.cf.Username)
-			sm.SetHeader("To", msg.To...)
-			sm.SetHeader("Subject", msg.Subject)
-			sm.SetBody("text/plain", msg.Body)
-			if err := gomail.Send(m.sc, sm); err != nil {
-				log.Warnf("smtp send msg[%+v] err: %s", msg, err.Error())
+				resetTimer(m.timer, keepalive)
+				m.fillMessage(sm, msg)
+				if err := send(m.sc, sm); err != nil {
+					log.Warnf("smtp resend msg[%+v] err: %s", msg, err.Error())
+					m.closeConn()
+				}
 			}
 		case <-m.timer.C:
-			if m.open {
-				if err = m.sc.Close(); err != nil {
-					log.Warnf("close smtp server err: %s", err.Error())
-				}
-				m.open = false
-			}
-			m.timer.Reset(time.Duration(m.cf.Keepalive) * time.Second)
+			m.closeConn()
 		}
 	}
 }
 
 func (m *Mail) Send(msg *Message) {
-	m.msgChan <- msg
+	if msg == nil || m.msgChan == nil {
+		return
+	}
+	select {
+	case m.msgChan <- msg:
+	default:
+		log.Warnf("mail msg queue full, drop msg[%+v]", msg)
+	}
 }
 
 type HTTPAPI struct{}
 
 var httpAPIClient = &http.Client{Timeout: 30 * time.Second}
 
-func (h *HTTPAPI) Serve() {}
+func (h *HTTPAPI) Serve(ctx context.Context) {}
 
 func (h *HTTPAPI) Send(msg *Message) {
+	if msg == nil {
+		return
+	}
 	body, err := json.Marshal(msg)
 	if err != nil {
 		log.Warnf("http api send msg[%+v] err: %s", msg, err.Error())
@@ -136,6 +229,7 @@ func (h *HTTPAPI) Send(msg *Message) {
 	}
 	req, err := http.NewRequest(http.MethodPost, mailCfg.HTTPAPI, bytes.NewBuffer(body))
 	if err != nil {
+		log.Warnf("http api send msg[%+v] err: %s", msg, err.Error())
 		return
 	}
 
@@ -167,24 +261,48 @@ var (
 )
 
 func StartNoticer(n Noticer) {
-	go n.Serve()
-	go monitorNodes(n)
-	consumeNotices(n)
+	StartNoticerContext(context.Background(), n)
 }
 
-func consumeNotices(n Noticer) {
+// StartNoticerContext 启动通知消费与节点离线监控，ctx 取消后等待所有后台协程退出。
+func StartNoticerContext(ctx context.Context, n Noticer) {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		n.Serve(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		monitorNodes(ctx, n)
+	}()
+	consumeNotices(ctx, n)
+	wg.Wait()
+}
+
+func consumeNotices(ctx context.Context, n Noticer) {
 	coord := DefaultCoordinator()
 	if coord == nil {
 		log.Warnf("start noticer err: %s", ErrNotInitialized.Error())
 		return
 	}
-	cursor := latestInstructionCursor(coord)
+	cursor := latestInstructionCursor(ctx, coord)
+	if ctx.Err() != nil {
+		return
+	}
 	ticker := time.NewTicker(noticerPollInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		list, err := coord.PollInstructions(context.Background(), cursor, 200)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		list, err := coord.PollInstructions(ctx, cursor, 200)
 		if err != nil {
-			log.Warnf("poll notices err: %s", err.Error())
+			if ctx.Err() == nil {
+				log.Warnf("poll notices err: %s", err.Error())
+			}
 			continue
 		}
 		for _, ins := range list {
@@ -205,32 +323,46 @@ func consumeNotices(n Noticer) {
 	}
 }
 
-func latestInstructionCursor(coord Coordinator) int64 {
+func latestInstructionCursor(ctx context.Context, coord Coordinator) int64 {
 	for {
-		id, err := coord.LatestInstructionID(context.Background())
+		if ctx.Err() != nil {
+			return 0
+		}
+		id, err := coord.LatestInstructionID(ctx)
 		if err == nil {
 			return id
 		}
 		log.Warnf("get instruction cursor err: %s", err.Error())
-		time.Sleep(time.Second)
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(time.Second):
+		}
 	}
 }
 
-func monitorNodes(n Noticer) {
+func monitorNodes(ctx context.Context, n Noticer) {
 	ticker := time.NewTicker(nodeMonitorInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		nodes, err := GetNodes()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		nodes, err := listNodesForMonitor(ctx)
 		if err != nil {
-			log.Warnf("list nodes err: %s", err.Error())
+			if ctx.Err() == nil {
+				log.Warnf("list nodes err: %s", err.Error())
+			}
 			continue
 		}
-		now := time.Now()
+		now := time.Now().UTC()
 		for _, node := range nodes {
 			if node == nil || !node.Alived || node.ExpireAt.IsZero() || node.ExpireAt.After(now) {
 				continue
 			}
-			claimed, err := markNodeOffline(node.ID, now)
+			claimed, err := markNodeOffline(ctx, node.ID, now)
 			if err != nil {
 				log.Warnf("claim node[%s] offline alert err: %s", node.ID, err.Error())
 				continue
@@ -253,10 +385,22 @@ func monitorNodes(n Noticer) {
 	}
 }
 
-func markNodeOffline(id string, now time.Time) (bool, error) {
+func listNodesForMonitor(ctx context.Context) ([]*Node, error) {
+	repo := DefaultRepository()
+	if repo == nil || repo.Nodes == nil {
+		return nil, ErrNotInitialized
+	}
+	callCtx, cancel := context.WithTimeout(ctx, defaultDBTimeout)
+	defer cancel()
+	return repo.Nodes.List(callCtx)
+}
+
+func markNodeOffline(ctx context.Context, id string, now time.Time) (bool, error) {
 	repo := DefaultRepository()
 	if repo == nil || repo.Nodes == nil {
 		return false, ErrNotInitialized
 	}
-	return repo.Nodes.MarkOffline(context.Background(), id, now)
+	callCtx, cancel := context.WithTimeout(ctx, defaultDBTimeout)
+	defer cancel()
+	return repo.Nodes.MarkOffline(callCtx, id, now)
 }

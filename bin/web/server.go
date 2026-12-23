@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -58,6 +59,7 @@ func main() {
 		os.Exit(1)
 	}
 
+	var stopNoticer func()
 	if cfg.Mail.Enable {
 		var noticer cronsun.Noticer
 
@@ -71,16 +73,29 @@ func main() {
 			}
 			noticer = mailer
 		}
-		go cronsun.StartNoticer(noticer)
+		nctx, cancelNoticer := context.WithCancel(context.Background())
+		noticerDone := make(chan struct{})
+		go func() {
+			defer close(noticerDone)
+			cronsun.StartNoticerContext(nctx, noticer)
+		}()
+		var once sync.Once
+		stopNoticer = func() {
+			once.Do(func() {
+				cancelNoticer()
+				select {
+				case <-noticerDone:
+				case <-time.After(5 * time.Second):
+					log.Warnf("noticer stop timeout")
+				}
+			})
+		}
 	}
 
 	period := int64(cfg.Web.LogCleaner.EveryMinute)
-	var stopCleaner func(any)
+	var stopCleaner func()
 	if period > 0 {
-		closeChan := web.RunLogCleaner(time.Duration(period)*time.Minute, time.Duration(cfg.Web.LogCleaner.ExpirationDays)*time.Hour*24)
-		stopCleaner = func(any) {
-			close(closeChan)
-		}
+		stopCleaner = web.RunLogCleaner(time.Duration(period)*time.Minute, time.Duration(cfg.Web.LogCleaner.ExpirationDays)*time.Hour*24)
 	}
 
 	serveDone := make(chan struct{})
@@ -104,7 +119,10 @@ func main() {
 		case <-ctx.Done():
 		}
 		if stopCleaner != nil {
-			stopCleaner(nil)
+			stopCleaner()
+		}
+		if stopNoticer != nil {
+			stopNoticer()
 		}
 	}
 	closeSQL := func(any) {

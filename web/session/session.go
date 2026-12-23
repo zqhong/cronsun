@@ -192,7 +192,22 @@ func (s *StoreManager) Store(sess *Session) (err error) {
 	}
 
 	ttl := time.Duration(s.conf.Expiration) * time.Second
-	return s.store.Put(context.Background(), s.storeKey(sess.key), buffer.Bytes(), ttl)
+	if err := s.store.Put(context.Background(), s.storeKey(sess.key), buffer.Bytes(), ttl); err != nil {
+		return err
+	}
+	// 保存已刷新过期时间，记录节流时间戳避免随后的 Touch 立即重复写库。
+	now := time.Now()
+	s.touchMu.Lock()
+	s.lastTouch[sess.key] = now
+	if len(s.lastTouch) > 1024 {
+		for k, at := range s.lastTouch {
+			if now.Sub(at) > 2*ttl {
+				delete(s.lastTouch, k)
+			}
+		}
+	}
+	s.touchMu.Unlock()
+	return nil
 }
 
 // Touch 按 TTL/4 的节流间隔滑动续期，降低每请求写库压力。

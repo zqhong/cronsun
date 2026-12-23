@@ -371,17 +371,17 @@ func TestIntegrationJobStatusAndBatch(t *testing.T) {
 	decodeJSON(t, r, &job)
 	assert.False(t, job.Pause)
 
-	expectJSONContains(t,
+	expectJSONString(t,
 		admin.post("/v1/job/default-missing", map[string]bool{"pause": true}),
-		http.StatusInternalServerError, cronsun.ErrNotFound.Error())
+		http.StatusNotFound, cronsun.ErrNotFound.Error())
 
 	expectJSONString(t, admin.post("/v1/jobs/stop", []string{"default/j1"}),
 		http.StatusBadRequest, "Unknow batch operation.")
 	admin.post("/v1/jobs/pause", "{").expect(t, http.StatusBadRequest)
 
-	expectJSONString(t,
+	expectJSONContains(t,
 		admin.post("/v1/jobs/pause", []string{"default/j1", "default/j2", "bad", "default/missing"}),
-		http.StatusOK, "2 of 4 updated.")
+		http.StatusOK, "2 of 4 updated. failed: bad (invalid id format); default/missing ("+cronsun.ErrNotFound.Error()+")")
 	for _, tc := range []struct {
 		id     string
 		paused bool
@@ -417,7 +417,7 @@ func TestIntegrationExecutingJobs(t *testing.T) {
 		Rules: []*cronsun.JobRule{{ID: "r1", Timer: "0 0 * * *"}},
 	})
 
-	now := time.Now()
+	now := time.Now().Truncate(time.Millisecond)
 	t1 := now.Add(-3 * time.Minute)
 	t2 := now.Add(-1 * time.Minute)
 	t3 := now.Add(-2 * time.Minute)

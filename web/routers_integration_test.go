@@ -42,9 +42,31 @@ func TestIntegrationVersionAndRouting(t *testing.T) {
 	r.expect(t, http.StatusOK)
 	assert.Contains(t, string(r.Body), "Cronsun Managerment")
 
+	r = anon.get("/metrics")
+	r.expect(t, http.StatusOK)
+	assert.Contains(t, r.Header.Get("Content-Type"), "text/plain")
+	assert.Contains(t, string(r.Body), "cronsun_goroutines")
+
 	r = anon.get("/ui/not-found.js")
 	r.expect(t, http.StatusNotFound)
 	assert.Contains(t, string(r.Body), "404 page not found")
+
+	// 静态资源返回正确 Content-Type
+	r = anon.get("/ui/")
+	r.expect(t, http.StatusOK)
+	assert.Contains(t, r.Header.Get("Content-Type"), "text/html")
+	r = anon.get("/ui/index.html")
+	r.expect(t, http.StatusOK)
+	assert.Contains(t, r.Header.Get("Content-Type"), "text/html")
+
+	// 健康检查无需鉴权
+	r = anon.get("/healthz")
+	r.expect(t, http.StatusOK)
+	assert.Contains(t, string(r.Body), `"status":"ok"`)
+	r = anon.get("/readyz")
+	r.expect(t, http.StatusOK)
+	assert.Contains(t, string(r.Body), `"status":"ok"`)
+	assert.Contains(t, string(r.Body), "nodesAlive")
 
 	expectJSONString(t, anon.do(http.MethodPost, "/v1/version", nil),
 		http.StatusNotFound, "Api not found.")
@@ -225,6 +247,12 @@ func TestIntegrationSetPassword(t *testing.T) {
 		admin.post("/v1/user/setpwd", map[string]string{"password": "admin", "newPassword": "newadmin"}),
 		http.StatusOK)
 
+	// 修改密码后旧会话应立即失效，账号上的 session 引用同步清空
+	expectNull(t, admin.get("/v1/session?check=1"), http.StatusUnauthorized)
+	u, err := cronsun.GetAccountByEmail("admin@admin.com")
+	require.NoError(t, err)
+	assert.Empty(t, u.Session)
+
 	anon := newAPIClient(t)
 	expectJSONString(t,
 		anon.get(withQuery("/v1/session", url.Values{"email": {"admin@admin.com"}, "password": {"admin"}})),
@@ -233,7 +261,7 @@ func TestIntegrationSetPassword(t *testing.T) {
 
 	expectJSONString(t,
 		anon.post("/v1/user/setpwd", map[string]string{"password": "newadmin", "newPassword": "another"}),
-		http.StatusNotFound, "User [] not found.")
+		http.StatusUnauthorized, "please login.")
 }
 
 func TestIntegrationAdminAccounts(t *testing.T) {
@@ -375,10 +403,40 @@ func TestIntegrationAdminAccounts(t *testing.T) {
 			"role":        cronsun.Reporter,
 			"status":      cronsun.UserBanned,
 		}), http.StatusOK)
+		// 改状态后会话被清理，账号 session 引用也清空
+		bannedAccount, err := cronsun.GetAccountByEmail("dev2@example.com")
+		require.NoError(t, err)
+		assert.Empty(t, bannedAccount.Session)
 		expectJSONString(t,
 			anon.get(withQuery("/v1/session", url.Values{"email": {"dev2@example.com"}, "password": {"newpass"}})),
 			http.StatusForbidden, "Access deny.")
 		expectJSONString(t, dev2.get("/v1/jobs"), http.StatusUnauthorized, "please login.")
+
+		// 邮箱改为已存在账号返回 409
+		admin.put("/v1/admin/account", map[string]any{
+			"role":     cronsun.Developer,
+			"email":    "other@example.com",
+			"password": "otherpass",
+		}).expect(t, http.StatusNoContent)
+		expectJSONString(t, admin.post("/v1/admin/account", map[string]any{
+			"originEmail": "dev2@example.com",
+			"email":       "other@example.com",
+			"role":        cronsun.Reporter,
+			"status":      cronsun.UserActived,
+		}), http.StatusConflict, "Email [other@example.com] has been used.")
+
+		// Unchangeable 账号修改自身时 role/status 被忽略且不会被登出
+		expectNull(t, admin.post("/v1/admin/account", map[string]any{
+			"originEmail": "admin@admin.com",
+			"email":       "admin@admin.com",
+			"role":        cronsun.Reporter,
+			"status":      cronsun.UserBanned,
+		}), http.StatusOK)
+		selfAccount, err := cronsun.GetAccountByEmail("admin@admin.com")
+		require.NoError(t, err)
+		assert.Equal(t, cronsun.Administrator, selfAccount.Role)
+		assert.Equal(t, cronsun.UserActived, selfAccount.Status)
+		admin.get("/v1/jobs").expect(t, http.StatusOK)
 
 		// updating self logs the current session out
 		expectNull(t, admin.post("/v1/admin/account", map[string]any{

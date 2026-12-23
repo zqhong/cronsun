@@ -178,7 +178,8 @@ func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, versio
 		SetFailNotify(jb.FailNotify).
 		SetTo(to).
 		SetLogExpiration(jb.LogExpiration).
-		SetVersion(1).
+		// 迁移也必须递增版本，否则节点按 Version 对账会认为配置未变化而继续执行旧任务。
+		SetVersion(existing.Version + 1).
 		Save(ctx)
 	if err != nil {
 		return err
@@ -504,7 +505,7 @@ func (s *sqlNodeStore) IsAlive(ctx context.Context, id string) (bool, error) {
 	n, err := s.backend.client.Node.Query().Where(
 		node.NodeIDEQ(id),
 		node.AlivedEQ(true),
-		node.Or(node.ExpireAtIsNil(), node.ExpireAtGT(time.Now())),
+		node.Or(node.ExpireAtIsNil(), node.ExpireAtGT(time.Now().UTC())),
 	).Count(ctx)
 	if err != nil {
 		return false, err
@@ -515,7 +516,7 @@ func (s *sqlNodeStore) IsAlive(ctx context.Context, id string) (bool, error) {
 func (s *sqlNodeStore) Touch(ctx context.Context, id string, expireAt time.Time) (bool, error) {
 	n, err := s.backend.client.Node.Update().
 		Where(node.NodeIDEQ(id)).
-		SetExpireAt(expireAt).
+		SetExpireAt(utcTime(expireAt)).
 		SetAlived(true).
 		Save(ctx)
 	if err != nil {
@@ -530,7 +531,7 @@ func (s *sqlNodeStore) MarkOffline(ctx context.Context, id string, now time.Time
 			node.NodeIDEQ(id),
 			node.AlivedEQ(true),
 			node.ExpireAtNotNil(),
-			node.ExpireAtLTE(now),
+			node.ExpireAtLTE(utcTime(now)),
 		).
 		SetAlived(false).
 		ClearExpireAt().
@@ -579,10 +580,10 @@ func buildJobLogPredicates(filter JobLogFilter) []predicate.JobLog {
 		preds = append(preds, joblog.JobIDIn(filter.JobIDs...))
 	}
 	if !filter.Begin.IsZero() {
-		preds = append(preds, joblog.BeginTimeGTE(filter.Begin))
+		preds = append(preds, joblog.BeginTimeGTE(utcTime(filter.Begin)))
 	}
 	if !filter.EndExclusive.IsZero() {
-		preds = append(preds, joblog.EndTimeLT(filter.EndExclusive))
+		preds = append(preds, joblog.EndTimeLT(utcTime(filter.EndExclusive)))
 	}
 	if filter.FailedOnly {
 		preds = append(preds, joblog.SuccessEQ(false))
@@ -614,10 +615,10 @@ func buildJobLatestLogPredicates(filter JobLogFilter) []predicate.JobLatestLog {
 		preds = append(preds, joblatestlog.JobIDIn(filter.JobIDs...))
 	}
 	if !filter.Begin.IsZero() {
-		preds = append(preds, joblatestlog.BeginTimeGTE(filter.Begin))
+		preds = append(preds, joblatestlog.BeginTimeGTE(utcTime(filter.Begin)))
 	}
 	if !filter.EndExclusive.IsZero() {
-		preds = append(preds, joblatestlog.EndTimeLT(filter.EndExclusive))
+		preds = append(preds, joblatestlog.EndTimeLT(utcTime(filter.EndExclusive)))
 	}
 	if filter.FailedOnly {
 		preds = append(preds, joblatestlog.SuccessEQ(false))
@@ -728,14 +729,24 @@ func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter JobLogFilter, op
 	return list, total, nil
 }
 
-func (s *sqlJobLogStore) LatestByJobIDs(ctx context.Context, jobIDs []string) (map[string]*JobLatestLog, error) {
-	m := make(map[string]*JobLatestLog)
-	if len(jobIDs) == 0 {
+func (s *sqlJobLogStore) LatestByJobs(ctx context.Context, jobs []JobRef) (map[string]*JobLatestLog, error) {
+	m := make(map[string]*JobLatestLog, len(jobs))
+	if len(jobs) == 0 {
 		return m, nil
+	}
+	wanted := make(map[string]struct{}, len(jobs))
+	ids := make([]string, 0, len(jobs))
+	for _, ref := range jobs {
+		key := ref.Key()
+		if _, dup := wanted[key]; dup {
+			continue
+		}
+		wanted[key] = struct{}{}
+		ids = append(ids, ref.ID)
 	}
 	rows, err := s.backend.client.JobLatestLog.Query().
 		Select(jobLatestLogListColumns...).
-		Where(joblatestlog.JobIDIn(jobIDs...)).
+		Where(joblatestlog.JobIDIn(ids...)).
 		Order(joblatestlog.ByBeginTime(entsql.OrderAsc())).
 		All(ctx)
 	if err != nil {
@@ -743,7 +754,11 @@ func (s *sqlJobLogStore) LatestByJobIDs(ctx context.Context, jobIDs []string) (m
 	}
 	for _, e := range rows {
 		latest := jobLatestLogFromEnt(e)
-		m[latest.JobID] = latest
+		key := JobRef{Group: latest.JobGroup, ID: latest.JobID}.Key()
+		if _, ok := wanted[key]; !ok {
+			continue
+		}
+		m[key] = latest
 	}
 	return m, nil
 }
@@ -771,10 +786,10 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 			SetCommand(l.Command).
 			SetOutput(l.Output).
 			SetSuccess(l.Success).
-			SetBeginTime(l.BeginTime).
-			SetEndTime(l.EndTime)
+			SetBeginTime(utcTime(l.BeginTime)).
+			SetEndTime(utcTime(l.EndTime))
 		if !l.Cleanup.IsZero() {
-			create.SetCleanup(l.Cleanup)
+			create.SetCleanup(utcTime(l.Cleanup))
 		}
 		if _, err := create.Save(ctx); err != nil {
 			return err
@@ -802,10 +817,10 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 				SetCommand(l.Command).
 				SetOutput(l.Output).
 				SetSuccess(l.Success).
-				SetBeginTime(l.BeginTime).
-				SetEndTime(l.EndTime)
+				SetBeginTime(utcTime(l.BeginTime)).
+				SetEndTime(utcTime(l.EndTime))
 			if !l.Cleanup.IsZero() {
-				c.SetCleanup(l.Cleanup)
+				c.SetCleanup(utcTime(l.Cleanup))
 			}
 			if _, err := c.Save(ctx); err != nil {
 				return err
@@ -822,12 +837,12 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 				SetCommand(l.Command).
 				SetOutput(l.Output).
 				SetSuccess(l.Success).
-				SetBeginTime(l.BeginTime).
-				SetEndTime(l.EndTime)
+				SetBeginTime(utcTime(l.BeginTime)).
+				SetEndTime(utcTime(l.EndTime))
 			if l.Cleanup.IsZero() {
 				u.ClearCleanup()
 			} else {
-				u.SetCleanup(l.Cleanup)
+				u.SetCleanup(utcTime(l.Cleanup))
 			}
 			if _, err := u.Save(ctx); err != nil {
 				return err
@@ -837,27 +852,90 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 	})
 }
 
+// deleteBatched 按批查询主键并删除，避免大表单条 DELETE 长时间锁表。
+func deleteBatched(ctx context.Context, queryIDs func(limit int) ([]int, error), deleteIDs func(ids []int) error) error {
+	size := cleanupBatchSize
+	if size <= 0 {
+		size = 1
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ids, err := queryIDs(size)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := deleteIDs(ids); err != nil {
+			return err
+		}
+		if len(ids) < size {
+			return nil
+		}
+	}
+}
+
 func (s *sqlJobLogStore) Cleanup(ctx context.Context, now time.Time, expiration time.Duration) error {
+	now = utcTime(now)
 	cutoff := now.Add(-expiration)
-	_, errLog := s.backend.client.JobLog.Delete().
-		Where(joblog.Or(
-			joblog.And(joblog.CleanupNotNil(), joblog.CleanupLTE(now)),
-			joblog.And(joblog.CleanupIsNil(), joblog.EndTimeLTE(cutoff)),
-		)).
-		Exec(ctx)
+	errLog := deleteBatched(ctx, func(limit int) ([]int, error) {
+		return s.backend.client.JobLog.Query().
+			Where(joblog.Or(
+				joblog.And(joblog.CleanupNotNil(), joblog.CleanupLTE(now)),
+				joblog.And(joblog.CleanupIsNil(), joblog.EndTimeLTE(cutoff)),
+			)).
+			Order(joblog.ByID()).
+			Limit(limit).
+			IDs(ctx)
+	}, func(ids []int) error {
+		_, err := s.backend.client.JobLog.Delete().Where(joblog.IDIn(ids...)).Exec(ctx)
+		return err
+	})
 
-	_, errLatest := s.backend.client.JobLatestLog.Delete().
-		Where(joblatestlog.Or(
-			joblatestlog.And(joblatestlog.CleanupNotNil(), joblatestlog.CleanupLTE(now)),
-			joblatestlog.And(joblatestlog.CleanupIsNil(), joblatestlog.EndTimeLTE(cutoff)),
-		)).
-		Exec(ctx)
+	errLatest := deleteBatched(ctx, func(limit int) ([]int, error) {
+		return s.backend.client.JobLatestLog.Query().
+			Where(joblatestlog.Or(
+				joblatestlog.And(joblatestlog.CleanupNotNil(), joblatestlog.CleanupLTE(now)),
+				joblatestlog.And(joblatestlog.CleanupIsNil(), joblatestlog.EndTimeLTE(cutoff)),
+			)).
+			Order(joblatestlog.ByID()).
+			Limit(limit).
+			IDs(ctx)
+	}, func(ids []int) error {
+		_, err := s.backend.client.JobLatestLog.Delete().Where(joblatestlog.IDIn(ids...)).Exec(ctx)
+		return err
+	})
 
-	// 清理任务已被删除（或迁移分组）后遗留的最新日志。
-	orphanQuery := "DELETE FROM job_latest_logs WHERE NOT EXISTS (" +
-		"SELECT 1 FROM jobs WHERE jobs.job_group = job_latest_logs.job_group " +
-		"AND jobs.job_id = job_latest_logs.job_id)"
-	_, errOrphan := s.backend.db.ExecContext(ctx, rebind(s.backend.dialect, orphanQuery))
+	// 清理任务已被删除（或迁移分组）后遗留的最新日志，同样分批执行。
+	orphanQuery := rebind(s.backend.dialect,
+		"SELECT l.id FROM job_latest_logs l WHERE NOT EXISTS ("+
+			"SELECT 1 FROM jobs WHERE jobs.job_group = l.job_group AND jobs.job_id = l.job_id) "+
+			"ORDER BY l.id LIMIT ?")
+	errOrphan := deleteBatched(ctx, func(limit int) ([]int, error) {
+		rows, err := s.backend.db.QueryContext(ctx, orphanQuery, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rows.Close() }()
+		ids := make([]int, 0, limit)
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return ids, nil
+	}, func(ids []int) error {
+		_, err := s.backend.client.JobLatestLog.Delete().Where(joblatestlog.IDIn(ids...)).Exec(ctx)
+		return err
+	})
 	return errors.Join(errLog, errLatest, errOrphan)
 }
 
@@ -1011,7 +1089,7 @@ func (s *sqlSessionStore) Get(ctx context.Context, key string) ([]byte, error) {
 		}
 		return nil, err
 	}
-	if !e.ExpireAt.After(time.Now()) {
+	if !e.ExpireAt.After(time.Now().UTC()) {
 		_, _ = s.backend.client.Session.Delete().Where(session.IDEQ(e.ID)).Exec(ctx)
 		return nil, ErrNotFound
 	}
@@ -1024,7 +1102,7 @@ func (s *sqlSessionStore) Put(ctx context.Context, key string, data []byte, ttl 
 	if ttl <= 0 {
 		ttl = time.Second
 	}
-	expireAt := time.Now().Add(ttl)
+	expireAt := time.Now().UTC().Add(ttl)
 	return retryUniqueWrite(func() error {
 		tx, err := s.backend.client.Tx(ctx)
 		if err != nil {
@@ -1059,7 +1137,7 @@ func (s *sqlSessionStore) Touch(ctx context.Context, key string, ttl time.Durati
 	if ttl <= 0 {
 		ttl = time.Second
 	}
-	now := time.Now()
+	now := time.Now().UTC()
 	expireAt := now.Add(ttl)
 	n, err := s.backend.client.Session.Update().
 		Where(session.SessionKeyEQ(key), session.ExpireAtGT(now)).
@@ -1142,7 +1220,7 @@ func (s *sqlStatStore) incrStat(ctx context.Context, name, date string, success,
 			"ON DUPLICATE KEY UPDATE `total` = `total` + 1, `successed` = `successed` + VALUES(`successed`), `failed` = `failed` + VALUES(`failed`)"
 	case dialectPostgres:
 		query = `INSERT INTO "stats" ("name", "date", "total", "successed", "failed") VALUES ($1, $2, 1, $3, $4) ` +
-			`ON CONFLICT ("name", "date") DO UPDATE SET "total" = "total" + 1, "successed" = "successed" + EXCLUDED."successed", "failed" = "failed" + EXCLUDED."failed"`
+			`ON CONFLICT ("name", "date") DO UPDATE SET "total" = "stats"."total" + 1, "successed" = "stats"."successed" + EXCLUDED."successed", "failed" = "stats"."failed" + EXCLUDED."failed"`
 	default:
 		query = `INSERT INTO "stats" ("name", "date", "total", "successed", "failed") VALUES (?, ?, 1, ?, ?) ` +
 			`ON CONFLICT ("name", "date") DO UPDATE SET "total" = "total" + 1, "successed" = "successed" + excluded."successed", "failed" = "failed" + excluded."failed"`

@@ -223,7 +223,14 @@ func (admin *Administrator) UpdateAccount(ctx *Context) {
 
 	err = cronsun.UpdateAccount(account.OriginEmail, update)
 	if err != nil {
-		outJSONWithCode(ctx.W, http.StatusBadRequest, fmt.Sprintf("Failed to update user: %s.", err.Error()))
+		switch {
+		case errors.Is(err, cronsun.ErrNotFound):
+			outJSONWithCode(ctx.W, http.StatusNotFound, "Email not found.")
+		case cronsun.IsUniqueViolation(err):
+			outJSONWithCode(ctx.W, http.StatusConflict, fmt.Sprintf("Email [%s] has been used.", account.Email))
+		default:
+			outJSONWithCode(ctx.W, http.StatusInternalServerError, fmt.Sprintf("Failed to update user: %s.", err.Error()))
+		}
 		return
 	}
 
@@ -252,4 +259,8 @@ func (admin *Administrator) removeSession(email string) {
 	}
 
 	sessManager.CleanSeesionData(u.Session)
+	empty := ""
+	if err := cronsun.UpdateAccount(email, cronsun.AccountUpdate{Session: &empty}); err != nil {
+		log.Errorf("Failed to clear user [%s] session field: %s", email, err.Error())
+	}
 }

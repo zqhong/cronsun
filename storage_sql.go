@@ -16,9 +16,9 @@ import (
 
 	entsql "entgo.io/ent/dialect/sql"
 
-	_ "github.com/go-sql-driver/mysql" // 注册 mysql 数据库驱动。
-	_ "github.com/lib/pq"              // 注册 postgres 数据库驱动。
-	_ "github.com/mattn/go-sqlite3"    // 注册 sqlite3 数据库驱动。
+	mysql "github.com/go-sql-driver/mysql" // 注册 mysql 数据库驱动并识别其错误码。
+	"github.com/lib/pq"                    // 注册 postgres 数据库驱动并识别其错误码。
+	_ "github.com/mattn/go-sqlite3"        // 注册 sqlite3 数据库驱动。
 
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/ent"
@@ -236,10 +236,35 @@ func (s *SQLStorage) Close() error {
 	return err
 }
 
-// CleanupInstructions 删除早于 before 的指令/通知记录，避免 instructions 表无限增长。
+// CleanupInstructions 分批删除早于 before 的指令/通知记录，避免 instructions 表无限增长，
+// 也避免单条大 DELETE 长时间锁表。
 func (s *SQLStorage) CleanupInstructions(ctx context.Context, before time.Time) error {
-	_, err := s.client.Instruction.Delete().Where(instruction.CreatedAtLT(before)).Exec(ctx)
-	return err
+	size := cleanupBatchSize
+	if size <= 0 {
+		size = 1
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ids, err := s.client.Instruction.Query().
+			Where(instruction.CreatedAtLT(before)).
+			Order(instruction.ByID()).
+			Limit(size).
+			IDs(ctx)
+		if err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if _, err := s.client.Instruction.Delete().Where(instruction.IDIn(ids...)).Exec(ctx); err != nil {
+			return err
+		}
+		if len(ids) < size {
+			return nil
+		}
+	}
 }
 
 // StartSweeper 启动后台过期清理任务（执行中进程、会话、过期锁与历史指令）。
@@ -334,14 +359,22 @@ func (b *sqlBackend) serializeWrites(ctx context.Context, tx *ent.Tx, key string
 	return nil
 }
 
-// retryUniqueWrite 在并发创建引发唯一约束冲突时重试，重试通常会走到更新分支。
+// cleanupBatchSize 为历史日志/指令分批清理的单批行数。
+var cleanupBatchSize = 500
+
+// retryUniqueWrite 在并发写入触发唯一约束冲突或数据库瞬态锁冲突时带退避重试。
 func retryUniqueWrite(fn func() error) error {
+	const maxAttempts = 5
 	var err error
-	for range 3 {
+	for attempt := range maxAttempts {
 		err = fn()
-		if !isUniqueViolation(err) {
+		if !isRetryableWrite(err) {
 			return err
 		}
+		if attempt == maxAttempts-1 {
+			break
+		}
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
 	}
 	return err
 }
@@ -371,11 +404,49 @@ func isUniqueViolation(err error) bool {
 	if ent.IsConstraintError(err) {
 		return true
 	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+		return true
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && pqErr.Code == "23505" {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unique constraint") ||
 		strings.Contains(msg, "duplicate entry") ||
 		strings.Contains(msg, "duplicate key") ||
 		strings.Contains(msg, "unique failed")
+}
+
+// IsUniqueViolation 供上层把唯一约束冲突映射为 HTTP 409 等语义。
+func IsUniqueViolation(err error) bool {
+	return isUniqueViolation(err)
+}
+
+// isRetryableWrite 判断写失败是否属于可重试的唯一冲突或瞬态锁冲突。
+func isRetryableWrite(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isUniqueViolation(err) {
+		return true
+	}
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) && (mysqlErr.Number == 1205 || mysqlErr.Number == 1213) {
+		return true
+	}
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) && (pqErr.Code == "40001" || pqErr.Code == "40P01") {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "sqlite_busy") ||
+		strings.Contains(msg, "deadlock") ||
+		strings.Contains(msg, "lock wait timeout") ||
+		strings.Contains(msg, "could not serialize access")
 }
 
 func jobRulesJSON(job *Job) (rules, to string, err error) {
@@ -542,10 +613,18 @@ func nodeFromEnt(e *ent.Node) *Node {
 	return n
 }
 
+func utcTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.UTC()
+}
+
 func timePtrIfNotZero(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
 	}
+	t = t.UTC()
 	return &t
 }
 
