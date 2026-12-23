@@ -149,6 +149,8 @@ type AccountStore interface {
 type SessionStore interface {
 	Get(ctx context.Context, key string) ([]byte, error)
 	Put(ctx context.Context, key string, data []byte, ttl time.Duration) error
+	// Touch 仅在会话存在且未过期时延长其过期时间，不能重新创建已删除的会话。
+	Touch(ctx context.Context, key string, ttl time.Duration) (bool, error)
 	Delete(ctx context.Context, key string) error
 }
 

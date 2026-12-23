@@ -36,11 +36,12 @@ func Init(baseConfFile string, watchConfiFile bool) (err error) {
 	}
 
 	// init SQL storage
-	if sqlStorage, err = OpenSQL(conf.Get().SQL); err != nil {
+	sqlCfg := conf.Get().SQL
+	if sqlStorage, err = OpenSQL(sqlCfg); err != nil {
 		// 允许修正配置后重试 Init，需要清除配置初始化标记以便重新加载。
 		conf.Reset()
 		return fmt.Errorf("connect to SQL %s failed: %w",
-			conf.Get().SQL.Driver, err)
+			sqlCfg.Driver, err)
 	}
 
 	// 组装仓储与协调器实现，业务层仅依赖接口。

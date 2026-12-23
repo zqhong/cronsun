@@ -16,7 +16,7 @@ import (
 )
 
 func checkAuthBasicData() error {
-	if conf.Get().Web.Auth.Enabled {
+	if web := conf.Get().Web; web != nil && web.Auth.Enabled {
 		log.Infof("Authentication enabled.")
 
 		list, err := cronsun.GetAccounts(cronsun.AccountQuery{Role: cronsun.Administrator, Status: cronsun.UserActived})
@@ -62,13 +62,14 @@ func genSalt() string {
 type Authentication struct{}
 
 func (a *Authentication) GetAuthSession(ctx *Context) {
+	web := conf.Get().Web
 	authInfo := &struct {
 		Role        cronsun.Role `json:"role,omitempty"`
 		Email       string       `json:"email,omitempty"`
 		EnabledAuth bool         `json:"enabledAuth"`
 	}{}
 
-	if !conf.Get().Web.Auth.Enabled {
+	if web == nil || !web.Auth.Enabled {
 		outJSONWithCode(ctx.W, http.StatusOK, authInfo)
 		return
 	}
@@ -117,7 +118,7 @@ func (a *Authentication) GetAuthSession(ctx *Context) {
 	}
 
 	if !remember {
-		if c, err := ctx.R.Cookie(conf.Get().Web.Session.CookieName); err == nil {
+		if c, err := ctx.R.Cookie(web.Session.CookieName); err == nil {
 			c.MaxAge = 0
 			c.Path = "/"
 			http.SetCookie(ctx.W, c)

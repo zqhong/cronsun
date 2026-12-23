@@ -28,10 +28,13 @@ var (
 	initialized bool
 	confMu      sync.Mutex
 
-	watcher   *fsnotify.Watcher
-	watcherMu sync.Mutex
-	exitChan  = make(chan struct{})
-	exitOnce  sync.Once
+	watcher     *fsnotify.Watcher
+	watcherStop chan struct{}
+	watcherMu   sync.Mutex
+
+	exitChan = make(chan struct{})
+	exitMu   sync.Mutex
+	exited   bool
 )
 
 func init() {
@@ -43,8 +46,28 @@ func Get() *Conf {
 	return config.Load()
 }
 
-// Reset 重置初始化标记，主要供测试与重连场景使用。
+func stopWatcher() {
+	watcherMu.Lock()
+	w, stop := watcher, watcherStop
+	watcher, watcherStop = nil, nil
+	watcherMu.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	if w != nil {
+		_ = w.Close()
+	}
+}
+
+// Reset 重置初始化标记，并停止旧的配置监听，主要供测试与重连场景使用。
 func Reset() {
+	stopWatcher()
+	exitMu.Lock()
+	if exited {
+		exitChan = make(chan struct{})
+		exited = false
+	}
+	exitMu.Unlock()
 	confMu.Lock()
 	initialized = false
 	confMu.Unlock()
@@ -397,22 +420,37 @@ func (c *Conf) parse(confFile string) error {
 }
 
 func (c *Conf) watch(confFile string) error {
+	stopWatcher()
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err
 	}
+	if err := w.Add(confFile); err != nil {
+		_ = w.Close()
+		return err
+	}
+	stop := make(chan struct{})
 	watcherMu.Lock()
 	watcher = w
+	watcherStop = stop
 	watcherMu.Unlock()
+	exitMu.Lock()
+	exitCh := exitChan
+	exitMu.Unlock()
 
 	go func() {
 		duration := 3 * time.Second
 		timer, update := time.NewTimer(duration), false
 		for {
 			select {
-			case <-exitChan:
+			case <-exitCh:
 				return
-			case ev := <-w.Events:
+			case <-stop:
+				return
+			case ev, ok := <-w.Events:
+				if !ok {
+					return
+				}
 				// 保存文件时会产生多个事件
 				if ev.Op&(fsnotify.Write|fsnotify.Chmod) > 0 {
 					update = true
@@ -425,13 +463,16 @@ func (c *Conf) watch(confFile string) error {
 					update = false
 				}
 				timer.Reset(duration)
-			case err := <-w.Errors:
+			case err, ok := <-w.Errors:
+				if !ok {
+					return
+				}
 				log.Warnf("config watcher err: %v", err)
 			}
 		}
 	}()
 
-	return w.Add(confFile)
+	return nil
 }
 
 // 重新加载配置项
@@ -456,13 +497,11 @@ func (c *Conf) reload(confFile string) {
 }
 
 func Exit(i any) {
-	exitOnce.Do(func() {
+	stopWatcher()
+	exitMu.Lock()
+	if !exited {
+		exited = true
 		close(exitChan)
-		watcherMu.Lock()
-		w := watcher
-		watcherMu.Unlock()
-		if w != nil {
-			_ = w.Close()
-		}
-	})
+	}
+	exitMu.Unlock()
 }

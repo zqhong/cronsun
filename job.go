@@ -271,6 +271,7 @@ func (j *Job) Init(nodeID, hostname, ip string) {
 
 func (c *Cmd) lockTTL() int64 {
 	now := time.Now()
+	lockTTL := conf.Get().LockTTL
 	prev := c.Schedule.Next(now)
 	ttl := int64(c.JobRule.Schedule.Next(prev).Sub(prev) / time.Second)
 	if ttl == 0 {
@@ -279,8 +280,8 @@ func (c *Cmd) lockTTL() int64 {
 
 	if c.Kind == KindInterval {
 		ttl -= 2
-		if ttl > conf.Get().LockTTL {
-			ttl = conf.Get().LockTTL
+		if ttl > lockTTL {
+			ttl = lockTTL
 		}
 		if ttl < 1 {
 			ttl = 1
@@ -299,8 +300,8 @@ func (c *Cmd) lockTTL() int64 {
 		ttl -= cost
 	}
 
-	if ttl > conf.Get().LockTTL {
-		ttl = conf.Get().LockTTL
+	if ttl > lockTTL {
+		ttl = lockTTL
 	}
 
 	// 支持的最小时间间隔 2s
@@ -677,7 +678,8 @@ func (j *Job) Fail(t time.Time, msg string) {
 }
 
 func (j *Job) Notify(t time.Time, msg string) {
-	if !conf.Get().Mail.Enable || !j.FailNotify {
+	mailCfg := conf.Get().Mail
+	if mailCfg == nil || !mailCfg.Enable || !j.FailNotify {
 		return
 	}
 
@@ -788,30 +790,30 @@ func (j *Job) Valid() error {
 		return nil
 	}
 
-	if !j.validUser() {
+	if !j.validUser(security) {
 		return ErrSecurityInvalidUser
 	}
 
-	if !j.validCmd() {
+	if !j.validCmd(security) {
 		return ErrSecurityInvalidCmd
 	}
 
 	return nil
 }
 
-func (j *Job) validUser() bool {
-	if len(conf.Get().Security.Users) == 0 {
+func (j *Job) validUser(security *conf.Security) bool {
+	if security == nil || len(security.Users) == 0 {
 		return true
 	}
 
-	return slices.Contains(conf.Get().Security.Users, j.User)
+	return slices.Contains(security.Users, j.User)
 }
 
-func (j *Job) validCmd() bool {
-	if len(conf.Get().Security.Ext) == 0 {
+func (j *Job) validCmd(security *conf.Security) bool {
+	if security == nil || len(security.Ext) == 0 {
 		return true
 	}
-	for _, ext := range conf.Get().Security.Ext {
+	for _, ext := range security.Ext {
 		if strings.HasSuffix(j.cmd[0], ext) {
 			return true
 		}

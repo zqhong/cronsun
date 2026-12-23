@@ -58,3 +58,11 @@ func TestRestoreKvsRejectsTruncatedValue(t *testing.T) {
 	require.Error(t, err)
 	assert.Empty(t, store.jobs)
 }
+
+func TestRestoreKvsRejectsOversizedValue(t *testing.T) {
+	store := &captureJobStore{}
+	data := encodeBackupEntry([]byte("g1/j1"), nil, maxRestoreValueSize+1)
+	err := restoreKvs(bytes.NewReader(data), backupKindJob, &cronsun.Repository{Jobs: store})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "too large")
+}

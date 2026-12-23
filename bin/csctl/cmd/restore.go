@@ -59,6 +59,9 @@ var RestoreCmd = &cobra.Command{
 	},
 }
 
+// maxRestoreValueSize 限制单个备份 value 的最大体积，避免损坏文件触发巨额内存分配。
+const maxRestoreValueSize uint32 = 64 << 20
+
 func restoreKvs(r io.Reader, kind string, repo *cronsun.Repository) error {
 	var keyLenBuf [2]byte
 	var valLenBuf [4]byte
@@ -87,6 +90,9 @@ func restoreKvs(r io.Reader, kind string, repo *cronsun.Repository) error {
 			return fmt.Errorf("read value length: %w", err)
 		}
 		valLen := binary.LittleEndian.Uint32(valLenBuf[:])
+		if valLen > maxRestoreValueSize {
+			return fmt.Errorf("value length %d is too large (limit %d)", valLen, maxRestoreValueSize)
+		}
 
 		// read value
 		value := make([]byte, valLen)

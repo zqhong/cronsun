@@ -208,7 +208,12 @@ func (s *SQLStorage) Reset(ctx context.Context) error {
 		func() error { _, err := s.client.Account.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.Stat.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.Session.Delete().Exec(ctx); return err },
-		func() error { _, err := s.client.JobLock.Delete().Exec(ctx); return err },
+		func() error {
+			_, err := s.client.JobLock.Delete().
+				Where(joblock.LockKeyNotIn(sqlSerializeChanges, sqlSerializeJobLatestLog)).
+				Exec(ctx)
+			return err
+		},
 		func() error { _, err := s.client.NodePresence.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.Proc.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.NodeAlert.Delete().Exec(ctx); return err },
@@ -216,6 +221,9 @@ func (s *SQLStorage) Reset(ctx context.Context) error {
 		if err := fn(); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := s.ensureSerializationLocks(ctx); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

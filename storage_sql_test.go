@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/shunfei/cronsun/conf"
+	"github.com/shunfei/cronsun/ent/joblock"
 )
 
 func newTestSQLStorage(t *testing.T) *SQLStorage {
@@ -847,4 +848,69 @@ func TestSQLCleanupOldChanges(t *testing.T) {
 	count, err := s.backend.client.Change.Query().Count(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 1, count)
+}
+
+func TestSQLResetKeepsSerializationLocks(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+
+	require.NoError(t, s.backend.client.JobLock.Create().
+		SetLockKey("/user/lock").
+		SetOwner("user").
+		SetExpireAt(time.Now()).
+		Exec(ctx))
+
+	require.NoError(t, s.Reset(ctx))
+
+	for _, key := range []string{sqlSerializeChanges, sqlSerializeJobLatestLog} {
+		exists, err := s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ(key)).Exist(ctx)
+		require.NoError(t, err)
+		assert.True(t, exists, "internal lock %q should survive Reset", key)
+	}
+	exists, err := s.backend.client.JobLock.Query().Where(joblock.LockKeyEQ("/user/lock")).Exist(ctx)
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
+func TestSQLJobStoreMoveSameGroupChecksVersion(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	repo := s.Repository()
+
+	job := &Job{ID: "j1", Name: "n", Group: "g1", Command: "echo hi"}
+	require.NoError(t, repo.Jobs.Put(ctx, job))
+
+	updated := *job
+	updated.Name = "updated"
+	err := repo.Jobs.Move(ctx, &updated, "g1", job.Version+99)
+	assert.ErrorIs(t, err, ErrValueMayChanged)
+
+	require.NoError(t, repo.Jobs.Move(ctx, &updated, "g1", job.Version))
+	got, err := repo.Jobs.Get(ctx, "g1", "j1")
+	require.NoError(t, err)
+	assert.Equal(t, "updated", got.Name)
+	assert.Equal(t, job.Version+1, got.Version)
+	assert.Equal(t, job.Version+1, updated.Version)
+}
+
+func TestSQLSessionStoreTouch(t *testing.T) {
+	s := newTestSQLStorage(t)
+	ctx := context.Background()
+	store := s.Repository().Sessions
+
+	require.NoError(t, store.Put(ctx, "/sess/a", []byte("hello"), time.Minute))
+	ok, err := store.Touch(ctx, "/sess/a", time.Hour)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	ok, err = store.Touch(ctx, "/sess/missing", time.Hour)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	require.NoError(t, store.Delete(ctx, "/sess/a"))
+	ok, err = store.Touch(ctx, "/sess/a", time.Hour)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	_, err = store.Get(ctx, "/sess/a")
+	assert.ErrorIs(t, err, ErrNotFound)
 }

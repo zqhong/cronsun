@@ -207,3 +207,34 @@ func TestProcLeaseReloadAndExitConcurrent(t *testing.T) {
 		Exit(nil)
 	})
 }
+
+func TestProcExitThenReloadDoesNotRestartLease(t *testing.T) {
+	oldTTL := conf.Get().ProcTTL
+	oldCoord := DefaultCoordinator()
+	coord := &fakeProcCoordinator{}
+	SetCoordinator(coord)
+	conf.Get().ProcTTL = 3600
+	t.Cleanup(func() {
+		Exit(nil)
+		setLeaseID(nil)
+		conf.Get().ProcTTL = oldTTL
+		SetCoordinator(oldCoord)
+	})
+
+	require.NoError(t, StartProc())
+	Exit(nil)
+	coord.mu.Lock()
+	leasesAfterExit := coord.leases
+	coord.mu.Unlock()
+
+	conf.Get().ProcTTL = 60
+	Reload(nil)
+
+	coord.mu.Lock()
+	got := coord.leases
+	coord.mu.Unlock()
+	assert.Equal(t, leasesAfterExit, got)
+	if l := currentLeaseID(); l != nil {
+		assert.Nil(t, l.get())
+	}
+}

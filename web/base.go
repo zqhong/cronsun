@@ -28,7 +28,11 @@ func InitServer() (*http.Server, error) {
 	if repo == nil || repo.Sessions == nil {
 		return nil, cronsun.ErrNotInitialized
 	}
-	sessManager = session.NewManager(repo.Sessions, conf.Get().Web.Session)
+	webCfg := conf.Get().Web
+	if webCfg == nil {
+		return nil, cronsun.ErrNotInitialized
+	}
+	sessManager = session.NewManager(repo.Sessions, webCfg.Session)
 
 	if err := checkAuthBasicData(); err != nil {
 		return nil, err
@@ -91,11 +95,12 @@ func authHandler(needAuth bool, reqRole cronsun.Role) func(*Context) bool {
 		ctx.Session, err = sessManager.Get(ctx.W, ctx.R)
 		if ctx.Session != nil {
 			ctx.Todo(func() {
-				if !ctx.Session.Dirty() {
+				if ctx.Session.Dirty() {
+					_ = ctx.Session.Store()
 					return
 				}
-				if err := ctx.Session.Store(); err != nil {
-					log.Errorf("Failed to store session: %s.", err.Error())
+				if ctx.Session.Email != "" {
+					_ = ctx.Session.Touch()
 				}
 			})
 		}
@@ -106,7 +111,8 @@ func authHandler(needAuth bool, reqRole cronsun.Role) func(*Context) bool {
 			return
 		}
 
-		if !conf.Get().Web.Auth.Enabled || !needAuth {
+		web := conf.Get().Web
+		if web == nil || !web.Auth.Enabled || !needAuth {
 			return
 		}
 

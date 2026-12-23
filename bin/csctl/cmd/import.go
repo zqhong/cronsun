@@ -111,8 +111,8 @@ func checkCrons(crons []string) (invalid []string) {
 		if item == "" || strings.HasPrefix(item, "#") {
 			continue
 		}
-		expr, _ := splitCronLine(item)
-		if len(expr) < 5 {
+		expr, cmd := splitCronLine(item)
+		if len(expr) < 5 || cmd == "" {
 			invalid = append(invalid, item)
 			continue
 		}
@@ -147,7 +147,7 @@ func loadCrons() (crons []cron, err error) {
 			continue
 		}
 		fields, cmd := splitCronLine(item)
-		if len(fields) < 5 {
+		if len(fields) < 5 || cmd == "" {
 			continue
 		}
 		timer := strings.Join(fields[:5], " ")

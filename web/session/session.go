@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/shunfei/cronsun"
@@ -30,6 +31,7 @@ var (
 type SessionManager interface {
 	Get(w http.ResponseWriter, r *http.Request) (*Session, error)
 	Store(*Session) error
+	Touch(*Session) error
 	Destroy(w http.ResponseWriter, r *http.Request)
 	CleanSeesionData(id string)
 }
@@ -79,16 +81,29 @@ func (s *Session) Store() error {
 	return nil
 }
 
+// Touch 为已存在的会话滑动续期，不会重建已被删除的会话。
+func (s *Session) Touch() error {
+	if err := s.m.Touch(s); err != nil {
+		log.Errorf("Failed to touch session[%s]: %s", s.key, err.Error())
+		return err
+	}
+	return nil
+}
+
 // Manager 基于 SessionStore 实现会话的读取、保存与过期。
 type StoreManager struct {
 	store cronsun.SessionStore
 	conf  conf.SessionConfig
+
+	touchMu   sync.Mutex
+	lastTouch map[string]time.Time
 }
 
 func NewManager(store cronsun.SessionStore, cfg conf.SessionConfig) *StoreManager {
 	return &StoreManager{
-		store: store,
-		conf:  cfg,
+		store:     store,
+		conf:      cfg,
+		lastTouch: make(map[string]time.Time),
 	}
 }
 
@@ -180,6 +195,53 @@ func (s *StoreManager) Store(sess *Session) (err error) {
 	return s.store.Put(context.Background(), s.storeKey(sess.key), buffer.Bytes(), ttl)
 }
 
+// Touch 按 TTL/4 的节流间隔滑动续期，降低每请求写库压力。
+func (s *StoreManager) Touch(sess *Session) error {
+	if s.store == nil {
+		return cronsun.ErrNotInitialized
+	}
+	if sess == nil {
+		return nil
+	}
+	ttl := time.Duration(s.conf.Expiration) * time.Second
+	if ttl <= 0 {
+		return nil
+	}
+	interval := ttl / 4
+	if interval <= 0 {
+		interval = time.Second
+	}
+	now := time.Now()
+
+	s.touchMu.Lock()
+	if last, ok := s.lastTouch[sess.key]; ok && now.Sub(last) < interval {
+		s.touchMu.Unlock()
+		return nil
+	}
+	s.touchMu.Unlock()
+
+	updated, err := s.store.Touch(context.Background(), s.storeKey(sess.key), ttl)
+	if err != nil {
+		return err
+	}
+
+	s.touchMu.Lock()
+	if updated {
+		s.lastTouch[sess.key] = now
+		if len(s.lastTouch) > 1024 {
+			for k, at := range s.lastTouch {
+				if now.Sub(at) > 2*ttl {
+					delete(s.lastTouch, k)
+				}
+			}
+		}
+	} else {
+		delete(s.lastTouch, sess.key)
+	}
+	s.touchMu.Unlock()
+	return nil
+}
+
 func (s *StoreManager) Destroy(w http.ResponseWriter, r *http.Request) {
 	c, err := r.Cookie(s.conf.CookieName)
 	if err != nil || c == nil {
@@ -193,6 +255,9 @@ func (s *StoreManager) CleanSeesionData(id string) {
 	if s.store == nil {
 		return
 	}
+	s.touchMu.Lock()
+	delete(s.lastTouch, id)
+	s.touchMu.Unlock()
 	if err := s.store.Delete(context.Background(), s.storeKey(id)); err != nil {
 		log.Errorf("Failed to remove session [%s] from store: %s", s.storeKey(id), err.Error())
 	}

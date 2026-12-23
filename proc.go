@@ -42,14 +42,17 @@ func StartProc() error {
 	if old := currentLeaseID(); old != nil {
 		old.stop()
 	}
+	l.lk.Lock()
+	done, ttl, gen := l.done, l.ttl, l.gen
+	l.lk.Unlock()
 	setLeaseID(l)
 
-	if l.ttl == 0 {
+	if ttl == 0 {
 		return nil
 	}
 
-	err := l.set(l.gen)
-	go l.keepAlive(l.done, l.ttl, l.gen)
+	err := l.set(gen)
+	go l.keepAlive(done, ttl, gen)
 	return err
 }
 
@@ -61,7 +64,7 @@ func Reload(i any) {
 
 	l.lk.Lock()
 	newTTL := conf.Get().ProcTTL
-	if l.ttl == newTTL {
+	if l.stopped || l.ttl == newTTL {
 		l.lk.Unlock()
 		return
 	}
@@ -97,10 +100,11 @@ func Exit(i any) {
 }
 
 type leaseID struct {
-	ttl   int64
-	gen   uint64
-	lease Lease
-	lk    *sync.RWMutex
+	ttl     int64
+	gen     uint64
+	lease   Lease
+	lk      *sync.RWMutex
+	stopped bool
 
 	done chan struct{}
 }
@@ -113,6 +117,8 @@ func (l *leaseID) stop() {
 	}
 	l.gen++
 	l.lease = nil
+	l.ttl = 0
+	l.stopped = true
 	l.lk.Unlock()
 }
 
@@ -324,7 +330,8 @@ func (p *Process) Start() {
 		return
 	}
 
-	if conf.Get().ProcReq == 0 {
+	procReq := conf.Get().ProcReq
+	if procReq == 0 {
 		if err := p.put(); err != nil {
 			log.Warnf("proc put[%s] err: %s", p.Key(), err.Error())
 		}
@@ -335,7 +342,7 @@ func (p *Process) Start() {
 	p.wg.Go(func() {
 		select {
 		case <-p.done:
-		case <-time.After(time.Duration(conf.Get().ProcReq) * time.Second):
+		case <-time.After(time.Duration(procReq) * time.Second):
 			if err := p.put(); err != nil {
 				log.Warnf("proc put[%s] err: %s", p.Key(), err.Error())
 			}

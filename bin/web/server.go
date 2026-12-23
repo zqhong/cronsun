@@ -40,8 +40,9 @@ func main() {
 		return
 	}
 	web.EnsureJobLogIndex()
+	cfg := conf.Get()
 
-	l, err := net.Listen(checkNetworkProtocol(*network), conf.Get().Web.BindAddr)
+	l, err := net.Listen(checkNetworkProtocol(*network), cfg.Web.BindAddr)
 	if err != nil {
 		log.Errorf(err.Error())
 		return
@@ -56,10 +57,10 @@ func main() {
 		return
 	}
 
-	if conf.Get().Mail.Enable {
+	if cfg.Mail.Enable {
 		var noticer cronsun.Noticer
 
-		if conf.Get().Mail.HTTPAPI != "" {
+		if cfg.Mail.HTTPAPI != "" {
 			noticer = &cronsun.HTTPAPI{}
 		} else {
 			mailer, err := cronsun.NewMail(30 * time.Second)
@@ -72,10 +73,10 @@ func main() {
 		go cronsun.StartNoticer(noticer)
 	}
 
-	period := int64(conf.Get().Web.LogCleaner.EveryMinute)
+	period := int64(cfg.Web.LogCleaner.EveryMinute)
 	var stopCleaner func(any)
 	if period > 0 {
-		closeChan := web.RunLogCleaner(time.Duration(period)*time.Minute, time.Duration(conf.Get().Web.LogCleaner.ExpirationDays)*time.Hour*24)
+		closeChan := web.RunLogCleaner(time.Duration(period)*time.Minute, time.Duration(cfg.Web.LogCleaner.ExpirationDays)*time.Hour*24)
 		stopCleaner = func(i any) {
 			close(closeChan)
 		}
@@ -94,7 +95,7 @@ func main() {
 		}
 	}()
 
-	log.Infof("cronsun web server started on %s, Ctrl+C or send kill sign to exit", conf.Get().Web.BindAddr)
+	log.Infof("cronsun web server started on %s, Ctrl+C or send kill sign to exit", cfg.Web.BindAddr)
 	// 注册退出事件
 	_ = event.On(event.EXIT, conf.Exit, stopCleaner)
 	// 监听退出信号

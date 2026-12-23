@@ -5,17 +5,18 @@ import "github.com/shunfei/cronsun/conf"
 type Configuration struct{}
 
 func (cnf *Configuration) Configuratios(ctx *Context) {
+	cfg := conf.Get()
 	r := struct {
 		Security          *conf.Security `json:"security"`
 		Alarm             bool           `json:"alarm"`
 		LogExpirationDays int            `json:"log_expiration_days"`
 	}{
-		Security: conf.Get().Security,
-		Alarm:    conf.Get().Mail.Enable,
+		Security: cfg.Security,
+		Alarm:    cfg.Mail != nil && cfg.Mail.Enable,
 	}
 
-	if conf.Get().Web.LogCleaner.EveryMinute > 0 {
-		r.LogExpirationDays = conf.Get().Web.LogCleaner.ExpirationDays
+	if cfg.Web != nil && cfg.Web.LogCleaner.EveryMinute > 0 {
+		r.LogExpirationDays = cfg.Web.LogCleaner.ExpirationDays
 	}
 
 	outJSON(ctx.W, r)

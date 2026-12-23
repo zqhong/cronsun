@@ -17,9 +17,10 @@ import (
 )
 
 type memorySessionStore struct {
-	mu   sync.Mutex
-	data map[string][]byte
-	ttl  time.Duration
+	mu         sync.Mutex
+	data       map[string][]byte
+	ttl        time.Duration
+	touchCalls int
 }
 
 func newMemorySessionStore() *memorySessionStore {
@@ -42,6 +43,17 @@ func (s *memorySessionStore) Put(ctx context.Context, key string, data []byte, t
 	s.data[key] = append([]byte(nil), data...)
 	s.ttl = ttl
 	return nil
+}
+
+func (s *memorySessionStore) Touch(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.data[key]; !ok {
+		return false, nil
+	}
+	s.touchCalls++
+	s.ttl = ttl
+	return true, nil
 }
 
 func (s *memorySessionStore) Delete(ctx context.Context, key string) error {
@@ -177,4 +189,30 @@ func TestSessionManagerNotInitializedStore(t *testing.T) {
 
 	// store key prefix sanity
 	assert.True(t, strings.HasPrefix(mgr.storeKey("k"), "/sess/"))
+}
+
+func TestSessionTouchThrottlesAndDoesNotResurrect(t *testing.T) {
+	store := newMemorySessionStore()
+	mgr := NewManager(store, testSessionConfig())
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	sess, err := mgr.Get(rec, req)
+	require.NoError(t, err)
+	sess.Email = "a@b.c"
+	require.NoError(t, sess.Store())
+
+	// 两次 Touch 受节流限制，只触发一次存储更新
+	require.NoError(t, sess.Touch())
+	require.NoError(t, sess.Touch())
+	store.mu.Lock()
+	assert.Equal(t, 1, store.touchCalls)
+	store.mu.Unlock()
+
+	// 模拟会话被管理员删除：新 Manager 首次 Touch 不应重建会话
+	require.NoError(t, store.Delete(context.Background(), "/sess/"+sess.ID()))
+	mgr2 := NewManager(store, testSessionConfig())
+	require.NoError(t, mgr2.Touch(sess))
+	_, err = store.Get(context.Background(), "/sess/"+sess.ID())
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 }

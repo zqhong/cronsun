@@ -135,6 +135,9 @@ func (s *sqlJobStore) Put(ctx context.Context, jb *Job) error {
 
 func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, version int64) error {
 	if oldGroup == jb.Group {
+		if version > 0 {
+			return s.Update(ctx, jb, version)
+		}
 		return s.Put(ctx, jb)
 	}
 	rules, to, err := jobRulesJSON(jb)
@@ -1034,6 +1037,22 @@ func (s *sqlSessionStore) Put(ctx context.Context, key string, data []byte, ttl 
 		}
 		return tx.Commit()
 	})
+}
+
+func (s *sqlSessionStore) Touch(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+	if ttl <= 0 {
+		ttl = time.Second
+	}
+	now := time.Now()
+	expireAt := now.Add(ttl)
+	n, err := s.backend.client.Session.Update().
+		Where(session.SessionKeyEQ(key), session.ExpireAtGT(now)).
+		SetExpireAt(expireAt).
+		Save(ctx)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func (s *sqlSessionStore) Delete(ctx context.Context, key string) error {

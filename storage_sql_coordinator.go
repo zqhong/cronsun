@@ -68,6 +68,12 @@ func (c *sqlCoordinator) detachPresenceIf(nodeID string, l *sqlLease) {
 	c.ownerMu.Unlock()
 }
 
+func (c *sqlCoordinator) presenceOwnedBy(nodeID string, l *sqlLease) bool {
+	c.ownerMu.Lock()
+	defer c.ownerMu.Unlock()
+	return c.presenceOwners[nodeID] == l
+}
+
 func (c *sqlCoordinator) ownedPresenceKeys(l *sqlLease) []string {
 	c.ownerMu.Lock()
 	defer c.ownerMu.Unlock()
@@ -98,6 +104,12 @@ func (c *sqlCoordinator) detachProcIf(k procKey, l *sqlLease) {
 		delete(c.procOwners, k)
 	}
 	c.ownerMu.Unlock()
+}
+
+func (c *sqlCoordinator) procOwnedBy(k procKey, l *sqlLease) bool {
+	c.ownerMu.Lock()
+	defer c.ownerMu.Unlock()
+	return c.procOwners[k] == l
 }
 
 func (c *sqlCoordinator) ownedProcKeys(l *sqlLease) []procKey {
@@ -191,12 +203,22 @@ func (l *sqlLease) Revoke(ctx context.Context) error {
 
 	var errs []error
 	for _, nodeID := range l.coord.ownedPresenceKeys(l) {
-		if err := l.coord.deleteNodePresence(ctx, nodeID); err != nil {
+		if !l.coord.presenceOwnedBy(nodeID, l) {
+			continue
+		}
+		if err := l.coord.deleteNodePresenceWith(ctx, nodeID, func() {
+			l.coord.detachPresenceIf(nodeID, l)
+		}); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	for _, k := range l.coord.ownedProcKeys(l) {
-		if err := l.coord.deleteProcByKey(ctx, k); err != nil {
+		if !l.coord.procOwnedBy(k, l) {
+			continue
+		}
+		if err := l.coord.deleteProcByKeyWith(ctx, k, func() {
+			l.coord.detachProcIf(k, l)
+		}); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -275,6 +297,8 @@ func (c *sqlCoordinator) Acquire(ctx context.Context, key string, ttl time.Durat
 	var args []any
 	switch c.backend.dialect {
 	case dialectMySQL:
+		// MySQL 的 ON DUPLICATE KEY UPDATE 按赋值顺序求值：owner 的 IF 条件必须读取旧的
+		// expire_at，因此 owner 赋值要放在 expire_at 之前，后续重构不要调整顺序。
 		query = "INSERT INTO `job_locks` (`lock_key`, `owner`, `expire_at`) VALUES (?, ?, ?) " +
 			"ON DUPLICATE KEY UPDATE `owner` = IF(`expire_at` <= ?, VALUES(`owner`), `owner`), " +
 			"`expire_at` = IF(`expire_at` <= ?, VALUES(`expire_at`), `expire_at`)"
@@ -413,6 +437,12 @@ func (c *sqlCoordinator) DeleteNodePresence(ctx context.Context, nodeID string) 
 }
 
 func (c *sqlCoordinator) deleteNodePresence(ctx context.Context, nodeID string) error {
+	return c.deleteNodePresenceWith(ctx, nodeID, func() {
+		c.detachPresence(nodeID)
+	})
+}
+
+func (c *sqlCoordinator) deleteNodePresenceWith(ctx context.Context, nodeID string, detach func()) error {
 	tx, err := c.backend.client.Tx(ctx)
 	if err != nil {
 		return err
@@ -431,7 +461,7 @@ func (c *sqlCoordinator) deleteNodePresence(ctx context.Context, nodeID string) 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	c.detachPresence(nodeID)
+	detach()
 	return nil
 }
 
@@ -449,7 +479,7 @@ func (c *sqlCoordinator) expireNodePresence(ctx context.Context, nodeID string, 
 		return err
 	}
 	if n == 0 {
-		c.detachPresence(nodeID)
+		// 记录可能已被续期或删除，不能在此无条件清除可能属于新租约的归属关系。
 		return nil
 	}
 	if err := c.backend.appendChange(ctx, tx, sqlTopicNode, nodeID, EventDelete, nil); err != nil {
@@ -608,6 +638,12 @@ func (c *sqlCoordinator) DeleteProc(ctx context.Context, p *Process) error {
 }
 
 func (c *sqlCoordinator) deleteProcByKey(ctx context.Context, k procKey) error {
+	return c.deleteProcByKeyWith(ctx, k, func() {
+		c.detachProc(k)
+	})
+}
+
+func (c *sqlCoordinator) deleteProcByKeyWith(ctx context.Context, k procKey, detach func()) error {
 	tx, err := c.backend.client.Tx(ctx)
 	if err != nil {
 		return err
@@ -620,7 +656,7 @@ func (c *sqlCoordinator) deleteProcByKey(ctx context.Context, k procKey) error {
 			if err := tx.Commit(); err != nil {
 				return err
 			}
-			c.detachProc(k)
+			detach()
 			return nil
 		}
 		return err
@@ -634,7 +670,7 @@ func (c *sqlCoordinator) deleteProcByKey(ctx context.Context, k procKey) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	c.detachProc(k)
+	detach()
 	return nil
 }
 
@@ -653,7 +689,6 @@ func (c *sqlCoordinator) expireProc(ctx context.Context, e *ent.Proc, now time.T
 	}
 	k := procKey{nodeID: e.NodeID, group: e.JobGroup, jobID: e.JobID, procID: e.ProcID}
 	if n == 0 {
-		c.detachProc(k)
 		return nil
 	}
 	if err := c.backend.appendChange(ctx, tx, sqlTopicProcs, k.entityKey(), EventDelete, procFromEnt(e)); err != nil {

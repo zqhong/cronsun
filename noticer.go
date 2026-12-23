@@ -129,7 +129,12 @@ func (h *HTTPAPI) Send(msg *Message) {
 		return
 	}
 
-	req, err := http.NewRequest(http.MethodPost, conf.Get().Mail.HTTPAPI, bytes.NewBuffer(body))
+	mailCfg := conf.Get().Mail
+	if mailCfg == nil {
+		log.Warnf("http api send msg[%+v] err: mail config is nil", msg)
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, mailCfg.HTTPAPI, bytes.NewBuffer(body))
 	if err != nil {
 		return
 	}
@@ -174,8 +179,8 @@ func StartNoticer(n Noticer) {
 		if msg == nil {
 			continue
 		}
-		if len(conf.Get().Mail.To) > 0 {
-			msg.To = append(msg.To, conf.Get().Mail.To...)
+		if mailCfg := conf.Get().Mail; mailCfg != nil && len(mailCfg.To) > 0 {
+			msg.To = append(msg.To, mailCfg.To...)
 		}
 		n.Send(msg)
 	}
@@ -210,11 +215,15 @@ func monitorNodes(n Noticer) {
 					continue
 				}
 			}
+			var to []string
+			if mailCfg := conf.Get().Mail; mailCfg != nil {
+				to = mailCfg.To
+			}
 			n.Send(&Message{
 				Subject: fmt.Sprintf("[Cronsun Warning] Node[%s] break away cluster at %s",
 					node.Hostname, time.Now().Format(time.RFC3339)),
 				Body: fmt.Sprintf("Cronsun Node breaked away cluster, this might happened when node crash or network problems.\nUUID: %s\nHostname: %s\nIP: %s\n", id, node.Hostname, node.IP),
-				To:   conf.Get().Mail.To,
+				To:   to,
 			})
 		}
 	}

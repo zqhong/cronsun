@@ -33,7 +33,7 @@ func TestCheckCronsHandlesEnvAndShortLines(t *testing.T) {
 		`* * * * * /bin/echo ok`,
 	}
 	invalid := checkCrons(crons)
-	assert.Equal(t, []string{`MAILTO=root`, `PATH=/usr/bin`}, invalid)
+	assert.Equal(t, []string{`MAILTO=root`, `PATH=/usr/bin`, `* * * * *`}, invalid)
 }
 
 func TestSplitCronLinePreservesCommandWhitespace(t *testing.T) {

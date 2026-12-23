@@ -103,13 +103,6 @@ func TestSQLConfigMySQLSpecialChars(t *testing.T) {
 	assert.True(t, parsed.ParseTime)
 }
 
-func TestExitIsIdempotent(t *testing.T) {
-	require.NotPanics(t, func() {
-		Exit(nil)
-		Exit(nil)
-	})
-}
-
 func TestConfReloadPublishesNewSnapshot(t *testing.T) {
 	old := Get()
 	t.Cleanup(func() {
@@ -144,4 +137,52 @@ func TestConfReloadPublishesNewSnapshot(t *testing.T) {
 	assert.Equal(t, "/old/node/", reloaded.Node)
 	// 旧快照不被修改
 	assert.Equal(t, int64(10), cur.TTL)
+}
+
+func writeValidConfFile(t *testing.T, dir string) string {
+	t.Helper()
+	file := filepath.Join(dir, "base.json")
+	data := `{
+		"Node": "/node/",
+		"Sql": {"Driver": "sqlite3", "DSN": "test.db"},
+		"Mail": {"Enable": false}
+	}`
+	require.NoError(t, os.WriteFile(file, []byte(data), 0o600))
+	return file
+}
+
+func TestResetStopsWatcherAndAllowsReinit(t *testing.T) {
+	oldConf := Get()
+	t.Cleanup(func() {
+		Reset()
+		config.Store(oldConf)
+	})
+
+	file := writeValidConfFile(t, t.TempDir())
+	require.NoError(t, Init(file, true))
+
+	watcherMu.Lock()
+	w1 := watcher
+	watcherMu.Unlock()
+	require.NotNil(t, w1)
+
+	Reset()
+	watcherMu.Lock()
+	assert.Nil(t, watcher)
+	watcherMu.Unlock()
+
+	require.NoError(t, Init(file, true))
+	watcherMu.Lock()
+	w2 := watcher
+	watcherMu.Unlock()
+	require.NotNil(t, w2)
+	assert.NotSame(t, w1, w2)
+}
+
+func TestExitIsIdempotent(t *testing.T) {
+	t.Cleanup(Reset)
+	require.NotPanics(t, func() {
+		Exit(nil)
+		Exit(nil)
+	})
 }
