@@ -292,6 +292,9 @@ func (n *Node) keepAlive() {
 				if err != nil {
 					log.Warnf("%s touch node err: %s, try to reset...", n.String(), err.Error())
 				} else if touched {
+					n.metaMu.Lock()
+					n.ExpireAt = expireAt
+					n.metaMu.Unlock()
 					ok = true
 					if coord := n.coordinator(); coord != nil {
 						if err := coord.RefreshProcs(ctx, n.ID); err != nil {
@@ -513,6 +516,12 @@ func (n *Node) delGroup(id string) {
 }
 
 func (n *Node) modGroup(g *cronsun.Group) {
+	n.modGroupWithJobs(g, nil)
+}
+
+// modGroupWithJobs 在 reconcile 中优先使用本轮对账快照解析新增到本节点的任务，
+// 避免持锁期间再次访问数据库。
+func (n *Node) modGroupWithJobs(g *cronsun.Group, desiredJobs map[string]*cronsun.Job) {
 	oGroup, ok := n.groups[g.ID]
 	if !ok {
 		n.addGroup(g)
@@ -527,7 +536,7 @@ func (n *Node) modGroup(g *cronsun.Group) {
 
 	// 增加当前节点
 	if !oGroup.Included(n.ID) && g.Included(n.ID) {
-		n.groupAddNode(g)
+		n.groupAddNodeWithJobs(g, desiredJobs)
 		return
 	}
 
@@ -543,6 +552,12 @@ func (n *Node) delGroupJob(gid, jkey string) {
 }
 
 func (n *Node) groupAddNode(g *cronsun.Group) {
+	n.groupAddNodeWithJobs(g, nil)
+}
+
+// groupAddNodeWithJobs 处理节点加入分组后需要补建的命令。
+// desiredJobs 非 nil 时只从快照中取任务，不访问数据库；nil 时保留旧调用方的查询回退。
+func (n *Node) groupAddNodeWithJobs(g *cronsun.Group, desiredJobs map[string]*cronsun.Job) {
 	if g == nil {
 		return
 	}
@@ -562,28 +577,44 @@ func (n *Node) groupAddNode(g *cronsun.Group) {
 				continue
 			}
 
-			repo := n.repository()
-			if repo == nil || repo.Jobs == nil {
-				log.Warnf("get job[%s][%s] err: %s", jl.gname, jl.jobID, cronsun.ErrNotInitialized.Error())
-				n.delGroupJob(g.ID, jkey)
-				continue
-			}
-			ctx, cancel := n.dbContext()
-			job, err = repo.Jobs.Get(ctx, jl.gname, jl.jobID)
-			cancel()
-			if err != nil {
-				log.Warnf("get job[%s][%s] err: %s", jl.gname, jl.jobID, err.Error())
-				n.delGroupJob(g.ID, jkey)
-				continue
+			if desiredJobs != nil {
+				snap, found := desiredJobs[jkey]
+				if !found {
+					n.delGroupJob(g.ID, jkey)
+					continue
+				}
+				if err = snap.Valid(); err != nil {
+					log.Warnf("invalid job[%s][%s]: %s", jl.gname, jl.jobID, err.Error())
+					n.delGroupJob(g.ID, jkey)
+					continue
+				}
+				snap.Normalize()
+				job = snap
+			} else {
+				repo := n.repository()
+				if repo == nil || repo.Jobs == nil {
+					log.Warnf("get job[%s][%s] err: %s", jl.gname, jl.jobID, cronsun.ErrNotInitialized.Error())
+					n.delGroupJob(g.ID, jkey)
+					continue
+				}
+				ctx, cancel := n.dbContext()
+				job, err = repo.Jobs.Get(ctx, jl.gname, jl.jobID)
+				cancel()
+				if err != nil {
+					log.Warnf("get job[%s][%s] err: %s", jl.gname, jl.jobID, err.Error())
+					n.delGroupJob(g.ID, jkey)
+					continue
+				}
+
+				if err = job.Valid(); err != nil {
+					log.Warnf("invalid job[%s][%s]: %s", jl.gname, jl.jobID, err.Error())
+					n.delGroupJob(g.ID, jkey)
+					continue
+				}
+
+				job.Normalize()
 			}
 
-			if err = job.Valid(); err != nil {
-				log.Warnf("invalid job[%s][%s]: %s", jl.gname, jl.jobID, err.Error())
-				n.delGroupJob(g.ID, jkey)
-				continue
-			}
-
-			job.Normalize()
 			delete(n.delIDs, jkey)
 			job.Init(n.ID, n.Hostname, n.IP)
 			n.jobs[jkey] = job
@@ -939,14 +970,14 @@ func (n *Node) reconcile() error {
 		old, ok := n.groups[id]
 		if !ok {
 			if g.Included(n.ID) {
-				n.groupAddNode(g)
+				n.groupAddNodeWithJobs(g, desiredJobs)
 			} else {
 				n.addGroup(g)
 			}
 			continue
 		}
 		if old.Version != g.Version || !sameGroup(old, g) {
-			n.modGroup(g)
+			n.modGroupWithJobs(g, desiredJobs)
 		}
 	}
 
@@ -962,12 +993,12 @@ func (n *Node) reconcile() error {
 		}
 	}
 
-	// 3. 补齐新增或配置变化的任务
+	// 3. 补齐新增或配置变化的任务；非本节点任务只保留在 link 中，不初始化运行态。
 	for key, job := range desiredJobs {
+		if !job.IsRunOn(n.ID, n.groups) {
+			continue
+		}
 		if existing, ok := n.jobs[key]; ok {
-			if !job.IsRunOn(n.ID, n.groups) {
-				continue
-			}
 			if existing.Version == job.Version && sameJobConfig(existing, job) {
 				continue
 			}

@@ -323,3 +323,70 @@ func TestNodeReconcileNewGroupWithoutNodeSkipsJobLookup(t *testing.T) {
 	assert.Zero(t, jobs.getCalls, "新分组不包含本节点时不应查询任务")
 	assert.Empty(t, n.cmds)
 }
+
+func TestNodeReconcileGroupMembershipChangeUsesSnapshot(t *testing.T) {
+	groups := &memGroupStore{groups: []*cronsun.Group{
+		{ID: "g1", Name: "g1", NodeIDs: []string{"node2"}, Version: 1},
+	}}
+	jobs := &memJobStore{}
+	rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+	job := newTestJob("job1", "jobgroup", rule)
+	job.Version = 1
+	jobs.jobs = []*cronsun.Job{job}
+	n := newReconcileNode(jobs, groups)
+
+	require.NoError(t, n.reconcile())
+	require.Contains(t, n.link, "g1")
+	assert.NotContains(t, n.jobs, "jobgroup/job1")
+
+	// 节点加入分组：应直接使用本轮对账快照中的任务配置，不能持锁再查数据库。
+	groups.mu.Lock()
+	groups.groups = []*cronsun.Group{
+		{ID: "g1", Name: "g1", NodeIDs: []string{"node1", "node2"}, Version: 2},
+	}
+	groups.mu.Unlock()
+
+	require.NoError(t, n.reconcile())
+	require.Contains(t, n.jobs, "jobgroup/job1")
+	require.Contains(t, n.cmds, "jobgroup/job1/r1")
+	jobs.mu.Lock()
+	getCalls := jobs.getCalls
+	jobs.mu.Unlock()
+	assert.Zero(t, getCalls, "reconcile 不应在持锁期间调用 Jobs.Get")
+}
+
+type pointerJobStore struct {
+	cronsun.JobStore
+	job      *cronsun.Job
+	getCalls int
+}
+
+func (s *pointerJobStore) List(ctx context.Context, group string) ([]*cronsun.Job, error) {
+	return []*cronsun.Job{s.job}, nil
+}
+
+func (s *pointerJobStore) Get(ctx context.Context, group, id string) (*cronsun.Job, error) {
+	s.getCalls++
+	return s.job, nil
+}
+
+func TestNodeReconcileDoesNotInitNonLocalJobs(t *testing.T) {
+	groups := &memGroupStore{groups: []*cronsun.Group{
+		{ID: "g1", Name: "g1", NodeIDs: []string{"node2"}, Version: 1},
+	}}
+	rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+	job := newTestJob("job1", "jobgroup", rule)
+	job.Version = 1
+	sentinel := int64(42)
+	job.Count = &sentinel
+	store := &pointerJobStore{job: job}
+
+	n := newTestNode()
+	n.coord = newNodeTestCoordinator()
+	n.repo = &cronsun.Repository{Jobs: store, Groups: groups, Nodes: &testNodeStore{}}
+
+	require.NoError(t, n.reconcile())
+	assert.NotContains(t, n.jobs, "jobgroup/job1")
+	assert.Same(t, &sentinel, job.Count, "非本节点任务不应重新初始化运行态")
+	assert.Zero(t, store.getCalls)
+}

@@ -747,6 +747,9 @@ func (j *Job) Check() error {
 	if !IsValidAsKeyPath(j.ID) {
 		return ErrIllegalJobID
 	}
+	if len(j.ID) > maxEntityKeyLen {
+		return ErrJobIDTooLong
+	}
 
 	j.Name = strings.TrimSpace(j.Name)
 	if j.Name == "" {
@@ -762,6 +765,21 @@ func (j *Job) Check() error {
 	// 检查Job组名是否合法
 	if !IsValidAsKeyPath(j.Group) {
 		return ErrIllegalJobGroupName
+	}
+	if len(j.Group) > maxEntityKeyLen {
+		return ErrJobGroupTooLong
+	}
+
+	if j.Timeout < 0 {
+		return ErrJobTimeoutNegative
+	}
+	if j.Parallels < 0 {
+		return ErrJobParallelsNegative
+	}
+	j.Normalize()
+
+	if len(conf.Get().Lock+jobLockKey(j.Group, j.ID)) > maxJobLockKeyLen {
+		return ErrLockKeyTooLong
 	}
 
 	// 如果日志过期时间小于0，则设置为0，表示不删除日志

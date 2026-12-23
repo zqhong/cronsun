@@ -11,6 +11,11 @@ import (
 
 const mysqlDateTime3 = "datetime(3)"
 
+// nowUTC 统一数据库时间字段默认值为 UTC，避免 SQLite 等按文本比较时间时混用本地偏移。
+func nowUTC() time.Time {
+	return time.Now().UTC()
+}
+
 // Job 存储定时任务定义。Rules 与 To 以 JSON 文本保存，便于跨方言迁移。
 type Job struct {
 	ent.Schema
@@ -35,8 +40,8 @@ func (Job) Fields() []ent.Field {
 		field.Text("to").Optional(),
 		field.Int("log_expiration").Default(0),
 		field.Int64("version").Default(1),
-		field.Time("created_at").Default(time.Now).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
-		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("created_at").Default(nowUTC).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("updated_at").Default(nowUTC).UpdateDefault(nowUTC).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -58,8 +63,8 @@ func (NodeGroup) Fields() []ent.Field {
 		field.String("name").Default(""),
 		field.Text("node_ids").Optional(),
 		field.Int64("version").Default(1),
-		field.Time("created_at").Default(time.Now).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
-		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("created_at").Default(nowUTC).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("updated_at").Default(nowUTC).UpdateDefault(nowUTC).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -85,8 +90,8 @@ func (Node) Fields() []ent.Field {
 		field.Time("down_time").Optional().Nillable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 		field.Bool("alived").Default(false),
 		field.Time("expire_at").Optional().Nillable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
-		field.Time("created_at").Default(time.Now).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
-		field.Time("updated_at").Default(time.Now).UpdateDefault(time.Now).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("created_at").Default(nowUTC).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("updated_at").Default(nowUTC).UpdateDefault(nowUTC).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -182,7 +187,7 @@ func (Account) Fields() []ent.Field {
 		field.Int("status").Default(0),
 		field.String("session").Default(""),
 		field.Bool("unchangeable").Default(false),
-		field.Time("create_time").Default(time.Now).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("create_time").Default(nowUTC).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 
@@ -288,7 +293,7 @@ func (Instruction) Fields() []ent.Field {
 	return []ent.Field{
 		field.String("kind").MaxLen(32).NotEmpty(),
 		field.Text("payload").Optional(),
-		field.Time("created_at").Default(time.Now).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+		field.Time("created_at").Default(nowUTC).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }
 

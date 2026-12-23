@@ -336,6 +336,28 @@ func (c *sqlCoordinator) PutProc(ctx context.Context, p *Process) error {
 	})
 }
 
+func (c *sqlCoordinator) MarkProcKilled(ctx context.Context, p *Process) error {
+	if p == nil {
+		return errors.New("nil process")
+	}
+	k := procKeyFromProcess(p)
+	now := time.Now().UTC()
+	preds := append(k.entPredicates(),
+		proc.Or(proc.ExpireAtIsNil(), proc.ExpireAtGT(now)),
+	)
+	n, err := c.backend.client.Proc.Update().
+		Where(preds...).
+		SetKilled(true).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (c *sqlCoordinator) DeleteProc(ctx context.Context, p *Process) error {
 	if p == nil {
 		return nil

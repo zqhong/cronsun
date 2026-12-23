@@ -159,6 +159,34 @@ func TestIntegrationSessionAuth(t *testing.T) {
 		expectNull(t, client.get("/v1/session?check=1"), http.StatusUnauthorized)
 	})
 
+	t.Run("login rotates fixed session id", func(t *testing.T) {
+		resetTestState(t)
+		client := newAPIClient(t)
+		u, err := url.Parse(testServer.URL)
+		require.NoError(t, err)
+		fixed := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		cookieName := conf.Get().Web.Session.CookieName
+		client.client.Jar.SetCookies(u, []*http.Cookie{{Name: cookieName, Value: fixed, Path: "/"}})
+
+		r := client.get(withQuery("/v1/session", url.Values{
+			"email":    {"admin@admin.com"},
+			"password": {"admin"},
+		}))
+		r.expect(t, http.StatusOK)
+
+		account, err := cronsun.GetAccountByEmail("admin@admin.com")
+		require.NoError(t, err)
+		require.NotEmpty(t, account.Session)
+		assert.NotEqual(t, fixed, account.Session, "登录后必须轮换会话 ID")
+		cookies := r.Header.Values("Set-Cookie")
+		require.NotEmpty(t, cookies)
+		assert.NotContains(t, cookies[0], "="+fixed+";")
+
+		_, err = cronsun.DefaultRepository().Sessions.Get(context.Background(),
+			conf.Get().Web.Session.StorePrefixPath+fixed)
+		assert.ErrorIs(t, err, cronsun.ErrNotFound)
+	})
+
 	t.Run("login without remember uses session cookie", func(t *testing.T) {
 		resetTestState(t)
 		client := newAPIClient(t)
@@ -439,6 +467,15 @@ func TestIntegrationAdminAccounts(t *testing.T) {
 		admin.get("/v1/jobs").expect(t, http.StatusOK)
 
 		// updating self logs the current session out
+		u, err := url.Parse(testServer.URL)
+		require.NoError(t, err)
+		var sessionID string
+		for _, c := range admin.client.Jar.Cookies(u) {
+			if c.Name == conf.Get().Web.Session.CookieName {
+				sessionID = c.Value
+			}
+		}
+		require.NotEmpty(t, sessionID)
 		expectNull(t, admin.post("/v1/admin/account", map[string]any{
 			"originEmail": "admin@admin.com",
 			"email":       "admin@admin.com",
@@ -446,6 +483,9 @@ func TestIntegrationAdminAccounts(t *testing.T) {
 			"status":      cronsun.UserActived,
 			"password":    "changed",
 		}), http.StatusUnauthorized)
+		_, err = cronsun.DefaultRepository().Sessions.Get(context.Background(),
+			conf.Get().Web.Session.StorePrefixPath+sessionID)
+		assert.ErrorIs(t, err, cronsun.ErrNotFound, "登出后不应把空会话重新写回存储")
 		expectJSONString(t, admin.get("/v1/jobs"), http.StatusUnauthorized, "please login.")
 		loginAs(t, "admin@admin.com", "changed")
 	})

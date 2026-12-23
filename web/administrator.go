@@ -134,6 +134,10 @@ func (admin *Administrator) AddAccount(ctx *Context) {
 		Password: encryptPassword(account.Password, salt),
 	})
 	if err != nil {
+		if cronsun.IsUniqueViolation(err) {
+			outJSONWithCode(ctx.W, http.StatusConflict, fmt.Sprintf("Email [%s] has been used.", account.Email))
+			return
+		}
 		outJSONWithCode(ctx.W, http.StatusBadRequest, fmt.Sprintf("Failed to create user: %s.", err.Error()))
 		return
 	}
@@ -236,9 +240,10 @@ func (admin *Administrator) UpdateAccount(ctx *Context) {
 
 	admin.removeSession(account.Email)
 	if ctx.Session.Email == originAccount.Email {
-		ctx.Session.Email = ""
-		delete(ctx.Session.Data, "role")
-		_ = ctx.Session.Store()
+		if sessManager != nil {
+			sessManager.CleanSeesionData(ctx.Session.ID())
+		}
+		ctx.Session.Discard()
 
 		outJSONWithCode(ctx.W, http.StatusUnauthorized, nil)
 		return

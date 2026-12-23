@@ -30,6 +30,8 @@ var (
 
 type SessionManager interface {
 	Get(w http.ResponseWriter, r *http.Request) (*Session, error)
+	// Renew 在登录成功后轮换会话 ID，删除旧会话存储并下发新 Cookie，防止会话固定攻击。
+	Renew(w http.ResponseWriter, r *http.Request, sess *Session) error
 	Store(*Session) error
 	Touch(*Session) error
 	Destroy(w http.ResponseWriter, r *http.Request)
@@ -70,6 +72,12 @@ func (s *Session) markClean() {
 
 func (s *Session) ID() string {
 	return s.key
+}
+
+// Discard 清空本地会话数据并标记为干净，确保登录状态失效后不会被统一持久化写回空会话记录。
+func (s *Session) Discard() {
+	s.storeData = storeData{Data: make(map[any]any, 2)}
+	s.markClean()
 }
 
 func (s *Session) Store() error {
@@ -177,6 +185,45 @@ func (s *StoreManager) Get(w http.ResponseWriter, r *http.Request) (sess *Sessio
 	}
 	sess.markClean()
 	return sess, nil
+}
+
+// Renew 为登录后的会话生成新 ID，删除旧会话记录并覆盖响应 Cookie。
+func (s *StoreManager) Renew(w http.ResponseWriter, r *http.Request, sess *Session) error {
+	if s == nil || sess == nil {
+		return errors.New("invalid session")
+	}
+	if s.store == nil {
+		return cronsun.ErrNotInitialized
+	}
+	oldKey := sess.key
+	if oldKey != "" {
+		if err := s.store.Delete(context.Background(), s.storeKey(oldKey)); err != nil {
+			return err
+		}
+		s.touchMu.Lock()
+		delete(s.lastTouch, oldKey)
+		s.touchMu.Unlock()
+	}
+	newKey := utils.RandString(32, cookieCharacters...)
+	sess.key = newKey
+	sess.storeData = storeData{Data: make(map[any]any, 2)}
+	sess.markClean()
+
+	if w != nil {
+		// 丢弃本次请求早先写入的匿名会话 Cookie，避免同一响应出现旧 ID。
+		w.Header().Del("Set-Cookie")
+		//nolint:gosec // 兼容 HTTP 部署，仅在 TLS 直连时启用 Secure
+		http.SetCookie(w, &http.Cookie{
+			Name:     s.conf.CookieName,
+			Value:    newKey,
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   r != nil && r.TLS != nil,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   s.conf.Expiration,
+		})
+	}
+	return nil
 }
 
 func (s *StoreManager) Store(sess *Session) (err error) {

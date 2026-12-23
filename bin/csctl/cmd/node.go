@@ -40,7 +40,7 @@ Available Commands:
 		}
 		nc, err := cronsun.ToNodeCmd(nodeCmd)
 		if err != nil {
-			ea.Exitf(err.Error() + ": " + nodeCmd)
+			ea.Exitf("%s: %s", err.Error(), nodeCmd)
 		}
 
 		var include, exclude []string

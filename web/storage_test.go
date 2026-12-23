@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,9 @@ type webJobStore struct {
 	updated   *cronsun.Job
 	updateErr error
 	putCalled bool
+	putJob    *cronsun.Job
+	listCalls int
+	getCalls  int
 	deleted   []string
 	moveCalls int
 	moveOld   string
@@ -33,6 +37,7 @@ type webJobStore struct {
 }
 
 func (s *webJobStore) Get(ctx context.Context, group, id string) (*cronsun.Job, error) {
+	s.getCalls++
 	if s.job == nil {
 		return nil, cronsun.ErrNotFound
 	}
@@ -40,11 +45,13 @@ func (s *webJobStore) Get(ctx context.Context, group, id string) (*cronsun.Job, 
 }
 
 func (s *webJobStore) List(ctx context.Context, group string) ([]*cronsun.Job, error) {
+	s.listCalls++
 	return s.jobs, nil
 }
 
 func (s *webJobStore) Put(ctx context.Context, job *cronsun.Job) error {
 	s.putCalled = true
+	s.putJob = job
 	return nil
 }
 
@@ -306,6 +313,122 @@ func TestUpdateJobMoveUsesAtomicMove(t *testing.T) {
 	assert.Equal(t, int64(7), store.moveVer)
 	assert.Empty(t, store.deleted)
 	assert.False(t, store.putCalled)
+}
+
+func TestUpdateJobNormalizesAloneJobParallels(t *testing.T) {
+	oldSecurity := conf.Get().Security
+	conf.Get().Security = &conf.Security{Open: false}
+	t.Cleanup(func() { conf.Get().Security = oldSecurity })
+
+	store := &webJobStore{}
+	installWebRepository(t, &cronsun.Repository{Jobs: store})
+
+	payload := map[string]any{
+		"id":        "j1",
+		"name":      "job",
+		"group":     "default",
+		"cmd":       "echo hi",
+		"kind":      cronsun.KindAlone,
+		"parallels": 5,
+		"version":   3,
+		"rules":     []map[string]any{{"id": "r1", "timer": "* * * * * *"}},
+	}
+	body, err := json.Marshal(payload)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPut, "/v1/job", strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	(&Job{}).UpdateJob(newContext(rec, req))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, store.updated)
+	assert.Equal(t, int64(1), store.updated.Parallels, "单机任务的 Parallels 应被规范化为 1")
+}
+
+type webProcCoordinator struct {
+	cronsun.Coordinator
+	procs []*cronsun.Process
+}
+
+func (c *webProcCoordinator) ListProcs(ctx context.Context, nodeID string) ([]*cronsun.Process, error) {
+	return c.procs, nil
+}
+
+type webKillCoordinator struct {
+	cronsun.Coordinator
+	markErr error
+	marked  []*cronsun.Process
+}
+
+func (c *webKillCoordinator) GetProc(ctx context.Context, proc *cronsun.Process) (*cronsun.Process, error) {
+	return &cronsun.Process{
+		ID:         proc.ID,
+		JobID:      proc.JobID,
+		Group:      proc.Group,
+		NodeID:     proc.NodeID,
+		ProcessVal: proc.ProcessVal,
+	}, nil
+}
+
+func (c *webKillCoordinator) MarkProcKilled(ctx context.Context, proc *cronsun.Process) error {
+	c.marked = append(c.marked, proc)
+	return c.markErr
+}
+
+func TestKillExecutingJobConcurrentDeleteReturnsNotFound(t *testing.T) {
+	coord := &webKillCoordinator{markErr: cronsun.ErrNotFound}
+	oldCoord := cronsun.DefaultCoordinator()
+	cronsun.SetCoordinator(coord)
+	t.Cleanup(func() { cronsun.SetCoordinator(oldCoord) })
+
+	req := httptest.NewRequest(http.MethodDelete,
+		"/v1/job/executing?pid=101&job=j1&group=g1&node=node1", nil)
+	rec := httptest.NewRecorder()
+	(&Job{}).KillExecutingJob(newContext(rec, req))
+
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, rec.Body.String(), "Porcess not found")
+	require.Len(t, coord.marked, 1)
+	assert.True(t, coord.marked[0].Killed)
+}
+
+func TestGetExecutingJobBatchLoadsJobNames(t *testing.T) {
+	near := time.Now().UTC()
+	store := &webJobStore{jobs: []*cronsun.Job{
+		{ID: "j1", Group: "g1", Name: "Job One"},
+		{ID: "j2", Group: "g2", Name: "Job Two"},
+	}}
+	installWebRepository(t, &cronsun.Repository{Jobs: store})
+	coord := &webProcCoordinator{procs: []*cronsun.Process{
+		{ID: "101", JobID: "j1", Group: "g1", NodeID: "n1", Time: near},
+		{ID: "102", JobID: "j1", Group: "g1", NodeID: "n2", Time: near.Add(time.Second)},
+		{ID: "103", JobID: "j2", Group: "g2", NodeID: "n1", Time: near.Add(2 * time.Second)},
+		{ID: "104", JobID: "missing", Group: "g1", NodeID: "n1", Time: near},
+	}}
+	oldCoord := cronsun.DefaultCoordinator()
+	cronsun.SetCoordinator(coord)
+	t.Cleanup(func() { cronsun.SetCoordinator(oldCoord) })
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/job/executing", nil)
+	rec := httptest.NewRecorder()
+	(&Job{}).GetExecutingJob(newContext(rec, req))
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var list []struct {
+		ID      string `json:"id"`
+		JobName string `json:"jobName"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &list))
+	require.Len(t, list, 4)
+	names := map[string]string{}
+	for _, item := range list {
+		names[item.ID] = item.JobName
+	}
+	assert.Equal(t, "Job One", names["101"])
+	assert.Equal(t, "Job One", names["102"])
+	assert.Equal(t, "Job Two", names["103"])
+	assert.Equal(t, "missing", names["104"])
+	assert.Equal(t, 1, store.listCalls, "任务列表应只查询一次")
+	assert.Zero(t, store.getCalls, "不应按执行中进程逐条 Get 任务")
 }
 
 func TestGetJobNodesExcludesArePerRule(t *testing.T) {

@@ -98,6 +98,9 @@ func (g *Group) Check() error {
 	if !IsValidAsKeyPath(g.ID) {
 		return ErrIllegalNodeGroupID
 	}
+	if len(g.ID) > maxEntityKeyLen {
+		return ErrNodeGroupIDTooLong
+	}
 
 	g.Name = strings.TrimSpace(g.Name)
 	if g.Name == "" {

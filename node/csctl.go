@@ -51,7 +51,7 @@ func (n *Node) syncNode() {
 	ctx, cancel := context.WithTimeout(context.Background(), nodeDBTimeout)
 	defer cancel()
 	if err := repo.Nodes.Upsert(ctx, &cp); err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 	}
 }
 

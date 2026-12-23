@@ -26,7 +26,7 @@ var LsCmd = &cobra.Command{
 
 		nodes, err := cronsun.GetNodes()
 		if err != nil {
-			ea.Exitf(err.Error())
+			ea.Exitf("%s", err.Error())
 		}
 
 		fmt.Print("ID")

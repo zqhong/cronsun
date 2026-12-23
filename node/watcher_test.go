@@ -464,6 +464,49 @@ func TestNodeKeepAliveTouchesAndRefreshesProcs(t *testing.T) {
 	}
 }
 
+func TestNodeKeepAliveUpdatesExpireAtBeforeSyncNode(t *testing.T) {
+	store := &testNodeStore{}
+	coord := newNodeTestCoordinator()
+	n := newTestNode()
+	n.repo = &cronsun.Repository{Nodes: store}
+	n.coord = coord
+	n.ttl = 3
+	n.done = make(chan struct{})
+	n.ctx = context.Background()
+	require.NoError(t, n.set())
+
+	// 模拟长时间运行后内存中的 ExpireAt 已过期，而数据库由 keepAlive 续期。
+	n.metaMu.Lock()
+	n.ExpireAt = time.Now().UTC().Add(-time.Hour)
+	n.metaMu.Unlock()
+
+	finished := make(chan struct{})
+	go func() {
+		n.keepAlive()
+		close(finished)
+	}()
+
+	require.Eventually(t, func() bool {
+		n.metaMu.Lock()
+		cur := n.ExpireAt
+		n.metaMu.Unlock()
+		return cur.After(time.Now().UTC())
+	}, 2*time.Second, 20*time.Millisecond)
+
+	// 收到 csctl sync 后 syncNode 不得把过期的内存 ExpireAt 写回数据库。
+	n.syncNode()
+	stored := store.lastNode()
+	require.NotNil(t, stored)
+	assert.True(t, stored.ExpireAt.After(time.Now().UTC()), "syncNode 写回了过期的 ExpireAt")
+
+	close(n.done)
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("keepAlive did not stop")
+	}
+}
+
 func TestNodeStopWaitsForOnceJobsAndRejectsNewOnes(t *testing.T) {
 	store := &testNodeStore{}
 	coord := newNodeTestCoordinator()

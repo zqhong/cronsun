@@ -301,6 +301,44 @@ func TestMailServeReconnectsAndRetriesAfterSendError(t *testing.T) {
 	assert.True(t, sc2.closed.Load(), "退出时应关闭连接")
 }
 
+func TestMailServeSkipsEmptyRecipients(t *testing.T) {
+	sc := &fakeSendCloser{}
+	var dials, sends atomic.Int32
+	m := &Mail{
+		cf:      &conf.MailConf{Keepalive: 60},
+		msgChan: make(chan *Message, 2),
+		dial: func() (gomail.SendCloser, error) {
+			dials.Add(1)
+			return sc, nil
+		},
+	}
+	m.send = func(s gomail.Sender, msg *gomail.Message) error {
+		sends.Add(1)
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Serve(ctx)
+	}()
+
+	m.Send(&Message{Subject: "empty", Body: "no-recipients"})
+	m.Send(&Message{Subject: "valid", Body: "ok", To: []string{"a@b.c"}})
+	require.Eventually(t, func() bool { return sends.Load() == 1 }, time.Second, 5*time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	assert.Equal(t, int32(1), dials.Load(), "空收件人不应触发 SMTP 连接")
+	assert.Equal(t, int32(1), sends.Load(), "只应发送有收件人的邮件")
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Mail.Serve did not stop on cancel")
+	}
+}
+
 func TestMailServeClosesIdleConnectionAfterKeepalive(t *testing.T) {
 	sc := &fakeSendCloser{}
 	m := &Mail{

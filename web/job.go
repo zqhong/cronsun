@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -354,10 +355,25 @@ func (j *Job) GetExecutingJob(ctx *Context) {
 		return
 	}
 
-	procs, err := coord.ListProcs(context.Background(), "")
+	queryCtx, cancel := context.WithTimeout(ctx.R.Context(), 5*time.Second)
+	defer cancel()
+	procs, err := coord.ListProcs(queryCtx, "")
 	if err != nil {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	// 一次性加载任务名称，避免按执行中进程逐条 Get 造成 N+1 查询。
+	jobNames := make(map[string]string)
+	if repo := cronsun.DefaultRepository(); repo != nil && repo.Jobs != nil {
+		if jobs, listErr := repo.Jobs.List(queryCtx, ""); listErr == nil {
+			for _, job := range jobs {
+				if job == nil {
+					continue
+				}
+				jobNames[cronsun.JobRef{Group: job.Group, ID: job.ID}.Key()] = job.Name
+			}
+		}
 	}
 
 	list := make([]*processInfo, 0, len(procs))
@@ -369,9 +385,9 @@ func (j *Job) GetExecutingJob(ctx *Context) {
 		procInfo := &processInfo{
 			Process: proc,
 		}
-		job, err := cronsun.GetJob(proc.Group, proc.JobID)
-		if err == nil && job != nil {
-			procInfo.JobName = job.Name
+		key := cronsun.JobRef{Group: proc.Group, ID: proc.JobID}.Key()
+		if name, ok := jobNames[key]; ok {
+			procInfo.JobName = name
 		} else {
 			procInfo.JobName = proc.JobID
 		}
@@ -416,8 +432,12 @@ func (j *Job) KillExecutingJob(ctx *Context) {
 	}
 
 	got.Killed = true
-	if err = coord.PutProc(context.Background(), got); err != nil {
-		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+	if err = coord.MarkProcKilled(context.Background(), got); err != nil {
+		if errors.Is(err, cronsun.ErrNotFound) {
+			outJSONWithCode(ctx.W, http.StatusNotFound, "Porcess not found")
+		} else {
+			outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 

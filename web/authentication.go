@@ -117,19 +117,27 @@ func (a *Authentication) GetAuthSession(ctx *Context) {
 		return
 	}
 
+	if sessManager == nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, cronsun.ErrNotInitialized.Error())
+		return
+	}
+	// 登录成功后轮换会话 ID，避免攻击者预置的会话 Cookie 被沿用。
+	if err = sessManager.Renew(ctx.W, ctx.R, ctx.Session); err != nil {
+		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
+		return
+	}
+
 	if !remember {
-		if c, err := ctx.R.Cookie(web.Session.CookieName); err == nil {
-			//nolint:gosec // 兼容 HTTP 部署，仅在 TLS 直连时启用 Secure
-			http.SetCookie(ctx.W, &http.Cookie{
-				Name:     web.Session.CookieName,
-				Value:    c.Value,
-				Path:     "/",
-				HttpOnly: true,
-				Secure:   ctx.R.TLS != nil,
-				SameSite: http.SameSiteLaxMode,
-				MaxAge:   0,
-			})
-		}
+		//nolint:gosec // 兼容 HTTP 部署，仅在 TLS 直连时启用 Secure
+		http.SetCookie(ctx.W, &http.Cookie{
+			Name:     web.Session.CookieName,
+			Value:    ctx.Session.ID(),
+			Path:     "/",
+			HttpOnly: true,
+			Secure:   ctx.R.TLS != nil,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   0,
+		})
 	}
 
 	ctx.Session.Email = u.Email

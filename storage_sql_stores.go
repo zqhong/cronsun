@@ -729,12 +729,15 @@ func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter JobLogFilter, op
 	return list, total, nil
 }
 
+var latestByJobsBatchSize = 500
+
 func (s *sqlJobLogStore) LatestByJobs(ctx context.Context, jobs []JobRef) (map[string]*JobLatestLog, error) {
 	m := make(map[string]*JobLatestLog, len(jobs))
 	if len(jobs) == 0 {
 		return m, nil
 	}
 	wanted := make(map[string]struct{}, len(jobs))
+	seenIDs := make(map[string]struct{}, len(jobs))
 	ids := make([]string, 0, len(jobs))
 	for _, ref := range jobs {
 		key := ref.Key()
@@ -742,23 +745,36 @@ func (s *sqlJobLogStore) LatestByJobs(ctx context.Context, jobs []JobRef) (map[s
 			continue
 		}
 		wanted[key] = struct{}{}
-		ids = append(ids, ref.ID)
-	}
-	rows, err := s.backend.client.JobLatestLog.Query().
-		Select(jobLatestLogListColumns...).
-		Where(joblatestlog.JobIDIn(ids...)).
-		Order(joblatestlog.ByBeginTime(entsql.OrderAsc())).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range rows {
-		latest := jobLatestLogFromEnt(e)
-		key := JobRef{Group: latest.JobGroup, ID: latest.JobID}.Key()
-		if _, ok := wanted[key]; !ok {
-			continue
+		if _, seen := seenIDs[ref.ID]; !seen {
+			seenIDs[ref.ID] = struct{}{}
+			ids = append(ids, ref.ID)
 		}
-		m[key] = latest
+	}
+	size := latestByJobsBatchSize
+	if size <= 0 {
+		size = 500
+	}
+	for start := 0; start < len(ids); start += size {
+		end := min(start+size, len(ids))
+		rows, err := s.backend.client.JobLatestLog.Query().
+			Select(jobLatestLogListColumns...).
+			Where(joblatestlog.JobIDIn(ids[start:end]...)).
+			Order(
+				joblatestlog.ByBeginTime(entsql.OrderAsc()),
+				joblatestlog.ByID(entsql.OrderAsc()),
+			).
+			All(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range rows {
+			latest := jobLatestLogFromEnt(e)
+			key := JobRef{Group: latest.JobGroup, ID: latest.JobID}.Key()
+			if _, ok := wanted[key]; !ok {
+				continue
+			}
+			m[key] = latest
+		}
 	}
 	return m, nil
 }
@@ -1018,7 +1034,7 @@ func (s *sqlAccountStore) Create(ctx context.Context, a *Account) error {
 		a.ID = newRecordID()
 	}
 	if a.CreateTime.IsZero() {
-		a.CreateTime = time.Now()
+		a.CreateTime = time.Now().UTC()
 	}
 	_, err := s.backend.client.Account.Create().
 		SetAccountID(a.ID).

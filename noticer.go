@@ -171,6 +171,10 @@ func (m *Mail) Serve(ctx context.Context) {
 			if msg == nil {
 				continue
 			}
+			if len(msg.To) == 0 {
+				log.Warnf("skip mail msg without recipients: %+v", msg)
+				continue
+			}
 			resetTimer(m.timer, keepalive)
 			if !m.connect() {
 				continue

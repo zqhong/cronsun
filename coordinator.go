@@ -60,6 +60,9 @@ type Coordinator interface {
 	// ListProcs 列出执行中的任务；nodeID 为空时列出所有节点。
 	ListProcs(ctx context.Context, nodeID string) ([]*Process, error)
 	PutProc(ctx context.Context, proc *Process) error
+	// MarkProcKilled 仅把仍存在的执行中记录标记为已强杀，记录不存在或已过期时返回 ErrNotFound，
+	// 避免任务刚结束时用 Upsert 重新插入幽灵记录。
+	MarkProcKilled(ctx context.Context, proc *Process) error
 	DeleteProc(ctx context.Context, proc *Process) error
 	CountRunning(ctx context.Context, nodeID, group, jobID string) (int64, error)
 	// RefreshProcs 刷新指定节点执行中任务的过期时间，由节点心跳调用。

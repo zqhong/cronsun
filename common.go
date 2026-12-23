@@ -98,6 +98,13 @@ func CloseSQL() error {
 	return err
 }
 
+const (
+	// maxEntityKeyLen 与 ent schema 中 job_group/job_id/group_id 的 MaxLen(128) 保持一致。
+	maxEntityKeyLen = 128
+	// maxJobLockKeyLen 与 ent schema 中 job_locks.lock_key 的 MaxLen(255) 保持一致。
+	maxJobLockKeyLen = 255
+)
+
 // IsValidAsKeyPath 判断字符串是否可作为 key 路径片段。
 func IsValidAsKeyPath(s string) bool {
 	return !strings.ContainsAny(s, "/\\")

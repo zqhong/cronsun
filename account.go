@@ -91,7 +91,7 @@ func GetAccountByEmail(email string) (u *Account, err error) {
 
 func CreateAccount(u *Account) error {
 	if u.CreateTime.IsZero() {
-		u.CreateTime = time.Now()
+		u.CreateTime = time.Now().UTC()
 	}
 	store, err := defaultAccountStore()
 	if err != nil {

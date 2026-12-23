@@ -143,11 +143,11 @@ func (n *Node) Down() {
 func (n *Node) Sync() {
 	store, err := defaultNodeStore()
 	if err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 		return
 	}
 	if err := store.Upsert(context.Background(), n); err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 	}
 }
 

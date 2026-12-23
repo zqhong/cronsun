@@ -36,23 +36,23 @@ func main() {
 	log.SetLogger(logger.Sugar())
 
 	if err = cronsun.Init(*confFile, true); err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
 
 	n, err := node.NewNode(conf.Get())
 	if err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
 
 	if err = n.Register(); err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
 
 	if err = n.Run(); err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
 

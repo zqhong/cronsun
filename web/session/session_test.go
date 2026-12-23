@@ -151,6 +151,60 @@ func TestSessionDirtyTracksChanges(t *testing.T) {
 	assert.False(t, sess.Dirty())
 }
 
+func TestSessionManagerRenewRotatesSession(t *testing.T) {
+	store := newMemorySessionStore()
+	mgr := NewManager(store, testSessionConfig())
+	fixed := strings.Repeat("a", 32)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "test_sid", Value: fixed})
+	rec := httptest.NewRecorder()
+	sess, err := mgr.Get(rec, req)
+	require.NoError(t, err)
+	assert.Equal(t, fixed, sess.ID())
+
+	sess.Email = "old@example.com"
+	require.NoError(t, sess.Store())
+
+	renewRec := httptest.NewRecorder()
+	require.NoError(t, mgr.Renew(renewRec, req, sess))
+
+	assert.NotEqual(t, fixed, sess.ID())
+	assert.Len(t, sess.ID(), 32)
+	assert.Empty(t, sess.Email)
+	_, err = store.Get(context.Background(), "/sess/"+fixed)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
+
+	cookies := renewRec.Result().Cookies()
+	require.NotEmpty(t, cookies)
+	assert.Equal(t, "test_sid", cookies[0].Name)
+	assert.Equal(t, sess.ID(), cookies[0].Value)
+
+	sess.Email = "new@example.com"
+	require.NoError(t, sess.Store())
+	_, err = store.Get(context.Background(), "/sess/"+sess.ID())
+	require.NoError(t, err)
+}
+
+func TestSessionDiscardPreventsRewrite(t *testing.T) {
+	store := newMemorySessionStore()
+	mgr := NewManager(store, testSessionConfig())
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	sess, err := mgr.Get(rec, req)
+	require.NoError(t, err)
+	sess.Email = "a@b.c"
+	require.True(t, sess.Dirty())
+	require.NoError(t, sess.Store())
+	require.False(t, sess.Dirty())
+
+	sess.Email = "changed@example.com"
+	require.True(t, sess.Dirty())
+	sess.Discard()
+	assert.False(t, sess.Dirty())
+	assert.Empty(t, sess.Email)
+}
+
 func TestSessionManagerClean(t *testing.T) {
 	store := newMemorySessionStore()
 	mgr := NewManager(store, testSessionConfig())

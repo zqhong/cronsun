@@ -283,7 +283,7 @@ func (s *SQLStorage) StartSweeper() {
 				case <-ticker.C:
 					s.coord.expireAll(context.Background())
 				case <-cleanupTicker.C:
-					if err := s.CleanupInstructions(context.Background(), time.Now().Add(-instructionRetention)); err != nil {
+					if err := s.CleanupInstructions(context.Background(), time.Now().UTC().Add(-instructionRetention)); err != nil {
 						log.Warnf("cleanup instructions err: %s", err.Error())
 					}
 				}
@@ -330,7 +330,7 @@ func (s *SQLStorage) ensureSerializationLocks(ctx context.Context) error {
 		_, err = s.client.JobLock.Create().
 			SetLockKey(key).
 			SetOwner("cronsun-internal").
-			SetExpireAt(time.Now()).
+			SetExpireAt(time.Now().UTC()).
 			Save(ctx)
 		if err != nil && !isUniqueViolation(err) {
 			return err
@@ -348,7 +348,7 @@ func (b *sqlBackend) serializeWrites(ctx context.Context, tx *ent.Tx, key string
 	n, err := tx.JobLock.Update().
 		Where(joblock.LockKeyEQ(key)).
 		SetOwner("serialize-" + newRecordID()).
-		SetExpireAt(time.Now()).
+		SetExpireAt(time.Now().UTC()).
 		Save(ctx)
 	if err != nil {
 		return err

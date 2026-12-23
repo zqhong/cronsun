@@ -40,7 +40,7 @@ func main() {
 	log.SetLogger(logger.Sugar())
 
 	if err = cronsun.Init(*confFile, true); err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
 	web.EnsureJobLogIndex()
@@ -49,13 +49,13 @@ func main() {
 
 	l, err := net.Listen(checkNetworkProtocol(*network), cfg.Web.BindAddr)
 	if err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
 
 	httpServer, err := web.InitServer()
 	if err != nil {
-		log.Errorf(err.Error())
+		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
 
@@ -68,7 +68,7 @@ func main() {
 		} else {
 			mailer, err := cronsun.NewMail(30 * time.Second)
 			if err != nil {
-				log.Errorf(err.Error())
+				log.Errorf("%s", err.Error())
 				os.Exit(1)
 			}
 			noticer = mailer

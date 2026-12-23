@@ -121,7 +121,7 @@ func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
 		err := repo.JobLogs.Create(ctx, jl)
 		cancel()
 		if err != nil {
-			log.Errorf(err.Error())
+			log.Errorf("%s", err.Error())
 		}
 	}
 

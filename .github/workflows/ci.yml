@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Unit tests (race)
+        run: go test -race ./...
+      - name: Web integration tests (SQLite, race)
+        run: go test -race -tags=integration -count=1 ./web/...
+      - name: Vet
+        run: go vet ./...
+
+  sql-dialects:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: cronsun
+          MYSQL_DATABASE: cronsun
+          MYSQL_USER: cronsun
+          MYSQL_PASSWORD: cronsun
+          TZ: UTC
+        ports:
+          - 13306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pcronsun"
+          --health-interval=2s
+          --health-timeout=3s
+          --health-retries=30
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cronsun
+          POSTGRES_PASSWORD: cronsun
+          POSTGRES_DB: cronsun
+          TZ: UTC
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U cronsun -d cronsun"
+          --health-interval=2s
+          --health-timeout=3s
+          --health-retries=30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Storage and web tests on MySQL and PostgreSQL
+        run: GO_TEST_FLAGS="-count=1 -race" sh scripts/test_sql.sh
