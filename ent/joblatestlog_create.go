@@ -138,34 +138,6 @@ func (_c *JobLatestLogCreate) SetNillableIP(v *string) *JobLatestLogCreate {
 	return _c
 }
 
-// SetCommand sets the "command" field.
-func (_c *JobLatestLogCreate) SetCommand(v string) *JobLatestLogCreate {
-	_c.mutation.SetCommand(v)
-	return _c
-}
-
-// SetNillableCommand sets the "command" field if the given value is not nil.
-func (_c *JobLatestLogCreate) SetNillableCommand(v *string) *JobLatestLogCreate {
-	if v != nil {
-		_c.SetCommand(*v)
-	}
-	return _c
-}
-
-// SetOutput sets the "output" field.
-func (_c *JobLatestLogCreate) SetOutput(v string) *JobLatestLogCreate {
-	_c.mutation.SetOutput(v)
-	return _c
-}
-
-// SetNillableOutput sets the "output" field if the given value is not nil.
-func (_c *JobLatestLogCreate) SetNillableOutput(v *string) *JobLatestLogCreate {
-	if v != nil {
-		_c.SetOutput(*v)
-	}
-	return _c
-}
-
 // SetSuccess sets the "success" field.
 func (_c *JobLatestLogCreate) SetSuccess(v bool) *JobLatestLogCreate {
 	_c.mutation.SetSuccess(v)
@@ -413,14 +385,6 @@ func (_c *JobLatestLogCreate) createSpec() (*JobLatestLog, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.IP(); ok {
 		_spec.SetField(joblatestlog.FieldIP, field.TypeString, value)
 		_node.IP = value
-	}
-	if value, ok := _c.mutation.Command(); ok {
-		_spec.SetField(joblatestlog.FieldCommand, field.TypeString, value)
-		_node.Command = value
-	}
-	if value, ok := _c.mutation.Output(); ok {
-		_spec.SetField(joblatestlog.FieldOutput, field.TypeString, value)
-		_node.Output = value
 	}
 	if value, ok := _c.mutation.Success(); ok {
 		_spec.SetField(joblatestlog.FieldSuccess, field.TypeBool, value)

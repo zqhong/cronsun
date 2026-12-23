@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/shunfei/cronsun"
+	"github.com/shunfei/cronsun/storage/sqlstore"
 )
 
 func TestIntegrationJobCRUD(t *testing.T) {
@@ -246,7 +247,7 @@ func TestIntegrationJobList(t *testing.T) {
 	t.Run("malformed stored job", func(t *testing.T) {
 		resetTestState(t)
 		admin := loginAdmin(t)
-		_, err := cronsun.GetSQLStorage().Client().Job.Create().
+		_, err := sqlstore.GetStorage().Client().Job.Create().
 			SetJobGroup("alpha").
 			SetJobID("bad").
 			SetRules("{").

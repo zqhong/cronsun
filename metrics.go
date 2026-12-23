@@ -54,23 +54,5 @@ func PrometheusMetrics(ctx context.Context) string {
 	writeGauge("cronsun_reconcile_duration_ms_last", "Duration of the last node reconcile in milliseconds.", metrics.reconcileLastDurMs.Load())
 	writeGauge("cronsun_goroutines", "Number of goroutines.", int64(runtime.NumGoroutine()))
 
-	if s := GetSQLStorage(); s != nil {
-		if db := s.DB(); db != nil {
-			st := db.Stats()
-			writeGauge("cronsun_db_open_connections", "Number of open SQL connections.", int64(st.OpenConnections))
-			writeGauge("cronsun_db_in_use_connections", "Number of SQL connections in use.", int64(st.InUse))
-			writeGauge("cronsun_db_idle_connections", "Number of idle SQL connections.", int64(st.Idle))
-			writeCounter("cronsun_db_wait_total", "Total number of connections waited for.", st.WaitCount)
-			writeCounter("cronsun_db_wait_duration_ms_total", "Total time blocked waiting for connections in milliseconds.", st.WaitDuration.Milliseconds())
-		}
-		if client := s.Client(); client != nil {
-			qctx, cancel := context.WithTimeout(ctx, time.Second)
-			n, err := client.Instruction.Query().Count(qctx)
-			cancel()
-			if err == nil {
-				writeGauge("cronsun_instructions_stored", "Number of instruction rows retained.", int64(n))
-			}
-		}
-	}
 	return b.String()
 }

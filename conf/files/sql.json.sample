@@ -1,6 +1,6 @@
 {
     "Driver": "sqlite3",
-    "#Driver": "支持的驱动：sqlite3 / mysql / postgres。sqlite3 仅支持单机部署（cronnode 与 cronweb 共用同一数据库文件），多节点集群必须使用 mysql 或 postgres",
+    "#Driver": "支持的驱动：sqlite3 / mysql / postgres。sqlite3 仅支持单机部署（仅 cronweb/csctl 访问；cronnode 通过 NodeAPI 访问控制面），多节点集群必须使用 mysql 或 postgres",
     "DSN": "cronsun.db",
     "#DSN": "完整连接串，优先级高于下方分项配置。mysql 会自动补充 parseTime=true；postgres 可写为 postgres://user:pass@127.0.0.1:5432/cronsun?sslmode=disable",
     "Host": "",

@@ -3,9 +3,11 @@
 package main
 
 import (
+	"context"
 	"flag"
 	slog "log"
 	"os"
+	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -15,6 +17,7 @@ import (
 	"github.com/shunfei/cronsun/event"
 	"github.com/shunfei/cronsun/log"
 	"github.com/shunfei/cronsun/node"
+	"github.com/shunfei/cronsun/nodeapi"
 )
 
 var (
@@ -35,12 +38,22 @@ func main() {
 	}
 	log.SetLogger(logger.Sugar())
 
-	if err = cronsun.Init(*confFile, true); err != nil {
+	if err = cronsun.InitConfig(*confFile, true); err != nil {
 		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
+	cfg := conf.Get()
+	if cfg.Server == nil || cfg.Server.Addr == "" || cfg.Server.Token == "" {
+		log.Errorf("Server.Addr and Server.Token are required for cronnode (node no longer connects to SQL directly)")
+		os.Exit(1)
+	}
+	apiClient := nodeapi.NewClientWithOptions(cfg.Server.Addr, cfg.Server.Token, nodeapi.ClientOptions{Batching: true})
+	repo := apiClient.Repository()
+	coord := apiClient.Coordinator()
+	cronsun.SetRepository(repo)
+	cronsun.SetCoordinator(coord)
 
-	n, err := node.NewNode(conf.Get())
+	n, err := node.NewNodeWithServices(cfg, repo, coord)
 	if err != nil {
 		log.Errorf("%s", err.Error())
 		os.Exit(1)
@@ -57,11 +70,11 @@ func main() {
 	}
 
 	log.Infof("cronsun %s service started, Ctrl+C or send kill sign to exit", n.String())
-	// 注册退出事件：先等待调度任务收尾并下线节点，再停止租约并关闭数据库。
+	// 注册退出事件：先等待调度任务收尾并下线节点，再刷新待上报日志队列并关闭连接。
 	_ = event.On(event.EXIT, n.Stop, conf.Exit, func(any) {
-		if err := cronsun.CloseSQL(); err != nil {
-			log.Warnf("close sql err: %s", err.Error())
-		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		apiClient.Close(ctx)
 	})
 	// 监听退出信号
 	event.Wait()

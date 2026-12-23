@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gorilla/mux"
 
@@ -224,11 +223,7 @@ func (n *Node) GetNodes(ctx *Context) {
 		return
 	}
 
-	now := time.Now()
-	for i := range nodes {
-		nodes[i].Connected = nodes[i].ExpireAt.After(now)
-	}
-
+	// Connected 由存储层按数据库时间计算，避免 Web 主机与节点时钟偏差造成误判。
 	outJSONWithCode(ctx.W, http.StatusOK, nodes)
 }
 
@@ -246,9 +241,16 @@ func (n *Node) DeleteNode(ctx *Context) {
 		outJSONWithCode(ctx.W, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if node != nil && node.ExpireAt.After(time.Now()) {
-		outJSONWithCode(ctx.W, http.StatusBadRequest, "can not remove a running node.")
-		return
+	if node != nil {
+		alive, aliveErr := cronsun.ISNodeAlive(ip)
+		if aliveErr != nil {
+			outJSONWithCode(ctx.W, http.StatusInternalServerError, aliveErr.Error())
+			return
+		}
+		if alive {
+			outJSONWithCode(ctx.W, http.StatusBadRequest, "can not remove a running node.")
+			return
+		}
 	}
 
 	repo := cronsun.DefaultRepository()

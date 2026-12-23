@@ -15,15 +15,17 @@ import (
 type memJobStore struct {
 	cronsun.JobStore
 
-	mu       sync.Mutex
-	jobs     []*cronsun.Job
-	listErr  error
-	getCalls int
+	mu        sync.Mutex
+	jobs      []*cronsun.Job
+	listErr   error
+	getCalls  int
+	listCalls int
 }
 
 func (s *memJobStore) List(ctx context.Context, group string) ([]*cronsun.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.listCalls++
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
@@ -66,6 +68,28 @@ func (s *memGroupStore) List(ctx context.Context) ([]*cronsun.Group, error) {
 		out = append(out, &cp)
 	}
 	return out, nil
+}
+
+type memRevisionStore struct {
+	mu   sync.Mutex
+	revs []int64
+	err  error
+}
+
+func (s *memRevisionStore) Revision(ctx context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return 0, s.err
+	}
+	if len(s.revs) == 0 {
+		return 0, cronsun.ErrNotFound
+	}
+	rev := s.revs[0]
+	if len(s.revs) > 1 {
+		s.revs = s.revs[1:]
+	}
+	return rev, nil
 }
 
 func newReconcileNode(jobs *memJobStore, groups *memGroupStore) *Node {
@@ -389,4 +413,189 @@ func TestNodeReconcileDoesNotInitNonLocalJobs(t *testing.T) {
 	assert.NotContains(t, n.jobs, "jobgroup/job1")
 	assert.Same(t, &sentinel, job.Count, "非本节点任务不应重新初始化运行态")
 	assert.Zero(t, store.getCalls)
+}
+
+func TestNodeReconcileSkipsSnapshotWhenRevisionUnchanged(t *testing.T) {
+	groups := &memGroupStore{groups: []*cronsun.Group{
+		{ID: "g1", Name: "g1", NodeIDs: []string{"node1"}, Version: 1},
+	}}
+	jobs := &memJobStore{}
+	rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+	job := newTestJob("job1", "jobgroup", rule)
+	job.Version = 1
+	jobs.jobs = []*cronsun.Job{job}
+	rev := &memRevisionStore{revs: []int64{5}}
+
+	n := newReconcileNode(jobs, groups)
+	n.repo.Revision = rev
+
+	require.NoError(t, n.reconcile())
+	require.Contains(t, n.jobs, "jobgroup/job1")
+	jobs.mu.Lock()
+	calls := jobs.listCalls
+	jobs.mu.Unlock()
+	require.Equal(t, 1, calls)
+
+	// 版本号未变化时跳过快照拉取
+	require.NoError(t, n.reconcile())
+	jobs.mu.Lock()
+	calls = jobs.listCalls
+	jobs.mu.Unlock()
+	assert.Equal(t, 1, calls, "revision 未变化时不应全量拉取任务")
+
+	// 版本号变化后重新拉取并应用变更
+	rev.mu.Lock()
+	rev.revs = []int64{6}
+	rev.mu.Unlock()
+	job2 := newTestJob("job2", "jobgroup", rule)
+	job2.Version = 1
+	jobs.mu.Lock()
+	jobs.jobs = []*cronsun.Job{job, job2}
+	jobs.mu.Unlock()
+
+	require.NoError(t, n.reconcile())
+	require.Contains(t, n.jobs, "jobgroup/job2")
+	jobs.mu.Lock()
+	calls = jobs.listCalls
+	jobs.mu.Unlock()
+	assert.Equal(t, 2, calls)
+}
+
+func TestNodeReconcileFallsBackWhenRevisionUnknown(t *testing.T) {
+	groups := &memGroupStore{groups: []*cronsun.Group{
+		{ID: "g1", Name: "g1", NodeIDs: []string{"node1"}, Version: 1},
+	}}
+	jobs := &memJobStore{}
+	rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+	job := newTestJob("job1", "jobgroup", rule)
+	job.Version = 1
+	jobs.jobs = []*cronsun.Job{job}
+
+	n := newReconcileNode(jobs, groups)
+	// 版本行未初始化（ErrNotFound）时退化为每次全量拉取
+	n.repo.Revision = &memRevisionStore{err: cronsun.ErrNotFound}
+
+	require.NoError(t, n.reconcile())
+	require.NoError(t, n.reconcile())
+	jobs.mu.Lock()
+	calls := jobs.listCalls
+	jobs.mu.Unlock()
+	assert.Equal(t, 2, calls)
+}
+
+func TestNodeReconcileRetriesWhenRevisionChangesMidSnapshot(t *testing.T) {
+	groups := &memGroupStore{groups: []*cronsun.Group{
+		{ID: "g1", Name: "g1", NodeIDs: []string{"node1"}, Version: 1},
+	}}
+	jobs := &memJobStore{}
+	rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+	job := newTestJob("job1", "jobgroup", rule)
+	job.Version = 1
+	jobs.jobs = []*cronsun.Job{job}
+	// 快照读取前后 revision 不一致，不能记录为已知版本
+	rev := &memRevisionStore{revs: []int64{10, 11}}
+	n := newReconcileNode(jobs, groups)
+	n.repo.Revision = rev
+
+	require.NoError(t, n.reconcile())
+	require.Contains(t, n.jobs, "jobgroup/job1")
+	assert.False(t, n.configRevKnown, "revision 在快照期间变化时不应标记为已知")
+
+	// 下一轮 revision 稳定后记录版本，再下一轮可跳过
+	rev.mu.Lock()
+	rev.revs = []int64{11}
+	rev.mu.Unlock()
+	require.NoError(t, n.reconcile())
+	assert.True(t, n.configRevKnown)
+	assert.Equal(t, int64(11), n.configRev)
+	require.NoError(t, n.reconcile())
+	jobs.mu.Lock()
+	calls := jobs.listCalls
+	jobs.mu.Unlock()
+	assert.Equal(t, 2, calls)
+}
+
+type fakeSnapshotFetcher struct {
+	mu        sync.Mutex
+	snap      *cronsun.NodeSnapshot
+	calls     int
+	lastKnown bool
+	lastRev   int64
+}
+
+func (f *fakeSnapshotFetcher) FetchSnapshot(ctx context.Context, nodeID string, revision int64, revisionKnown bool) (*cronsun.NodeSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.lastKnown = revisionKnown
+	f.lastRev = revision
+	if f.snap == nil {
+		return &cronsun.NodeSnapshot{NotModified: true}, nil
+	}
+	cp := *f.snap
+	if revisionKnown && cp.Revision > 0 && cp.Revision == revision {
+		return &cronsun.NodeSnapshot{Revision: cp.Revision, NotModified: true}, nil
+	}
+	return &cp, nil
+}
+
+func TestNodeReconcileUsesFilteredSnapshot(t *testing.T) {
+	groups := &memGroupStore{}
+	jobs := &memJobStore{}
+	rule := mustTestRule(t, "r1", "* * * * * *", []string{"g1"}, nil, nil)
+	job := newTestJob("job1", "jobgroup", rule)
+	job.Version = 1
+	groups.groups = []*cronsun.Group{{ID: "g1", Name: "g1", NodeIDs: []string{"node2"}, Version: 1}}
+
+	groups.mu.Lock()
+	snapshotGroups := make([]*cronsun.Group, len(groups.groups))
+	for i, g := range groups.groups {
+		cp := *g
+		snapshotGroups[i] = &cp
+	}
+	groups.mu.Unlock()
+
+	fetcher := &fakeSnapshotFetcher{snap: &cronsun.NodeSnapshot{Revision: 1, Groups: snapshotGroups, Jobs: nil}}
+	n := newReconcileNode(jobs, groups)
+	n.repo.Snapshot = fetcher
+
+	// 服务端按节点裁剪后不下发不可运行任务
+	require.NoError(t, n.reconcile())
+	assert.NotContains(t, n.jobs, "jobgroup/job1")
+	assert.True(t, n.configRevKnown)
+	assert.Equal(t, int64(1), n.configRev)
+
+	// 版本未变化时走 not_modified 短路
+	require.NoError(t, n.reconcile())
+	assert.Equal(t, 2, fetcher.calls)
+	fetcher.mu.Lock()
+	assert.True(t, fetcher.lastKnown)
+	assert.Equal(t, int64(1), fetcher.lastRev)
+	fetcher.mu.Unlock()
+
+	// 节点加入分组后任务变为可运行并出现在新快照中
+	fetcher.mu.Lock()
+	fetcher.snap = &cronsun.NodeSnapshot{
+		Revision: 2,
+		Groups:   []*cronsun.Group{{ID: "g1", Name: "g1", NodeIDs: []string{"node1", "node2"}, Version: 2}},
+		Jobs:     []*cronsun.Job{job},
+	}
+	fetcher.mu.Unlock()
+	require.NoError(t, n.reconcile())
+	require.Contains(t, n.jobs, "jobgroup/job1")
+	require.Contains(t, n.cmds, "jobgroup/job1/r1")
+	assert.Equal(t, int64(2), n.configRev)
+
+	// 节点被移出分组后任务从新快照中消失
+	fetcher.mu.Lock()
+	fetcher.snap = &cronsun.NodeSnapshot{
+		Revision: 3,
+		Groups:   []*cronsun.Group{{ID: "g1", Name: "g1", NodeIDs: []string{"node2"}, Version: 3}},
+		Jobs:     nil,
+	}
+	fetcher.mu.Unlock()
+	require.NoError(t, n.reconcile())
+	assert.NotContains(t, n.jobs, "jobgroup/job1")
+	assert.NotContains(t, n.cmds, "jobgroup/job1/r1")
+	assert.Equal(t, int64(3), n.configRev)
 }

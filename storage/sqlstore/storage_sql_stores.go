@@ -1,11 +1,14 @@
-package cronsun
+package sqlstore
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/shunfei/cronsun"
 
 	entsql "entgo.io/ent/dialect/sql"
 
@@ -17,7 +20,6 @@ import (
 	"github.com/shunfei/cronsun/ent/node"
 	"github.com/shunfei/cronsun/ent/nodegroup"
 	"github.com/shunfei/cronsun/ent/predicate"
-	"github.com/shunfei/cronsun/ent/session"
 	"github.com/shunfei/cronsun/ent/stat"
 )
 
@@ -26,20 +28,20 @@ type sqlJobStore struct {
 	backend *sqlBackend
 }
 
-func (s *sqlJobStore) Get(ctx context.Context, group, id string) (*Job, error) {
+func (s *sqlJobStore) Get(ctx context.Context, group, id string) (*cronsun.Job, error) {
 	e, err := s.backend.client.Job.Query().
 		Where(job.JobGroupEQ(group), job.JobIDEQ(id)).
 		Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
-			return nil, ErrNotFound
+			return nil, cronsun.ErrNotFound
 		}
 		return nil, err
 	}
 	return entJobToJob(e)
 }
 
-func (s *sqlJobStore) List(ctx context.Context, group string) ([]*Job, error) {
+func (s *sqlJobStore) List(ctx context.Context, group string) ([]*cronsun.Job, error) {
 	q := s.backend.client.Job.Query()
 	if group != "" {
 		q = q.Where(job.JobGroupEQ(group))
@@ -48,7 +50,7 @@ func (s *sqlJobStore) List(ctx context.Context, group string) ([]*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	jobs := make([]*Job, 0, len(rows))
+	jobs := make([]*cronsun.Job, 0, len(rows))
 	for _, e := range rows {
 		j, err := entJobToJob(e)
 		if err != nil {
@@ -59,7 +61,7 @@ func (s *sqlJobStore) List(ctx context.Context, group string) ([]*Job, error) {
 	return jobs, nil
 }
 
-func (s *sqlJobStore) Put(ctx context.Context, jb *Job) error {
+func (s *sqlJobStore) Put(ctx context.Context, jb *cronsun.Job) error {
 	rules, to, err := jobRulesJSON(jb)
 	if err != nil {
 		return err
@@ -118,15 +120,19 @@ func (s *sqlJobStore) Put(ctx context.Context, jb *Job) error {
 		if err != nil {
 			return err
 		}
+		if err := bumpConfigRevision(ctx, tx); err != nil {
+			return err
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
 		jb.Version = saved.Version
+		cronsun.NotifyConfigChanged()
 		return nil
 	})
 }
 
-func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, version int64) error {
+func (s *sqlJobStore) Move(ctx context.Context, jb *cronsun.Job, oldGroup string, version int64) error {
 	if oldGroup == jb.Group {
 		if version > 0 {
 			return s.Update(ctx, jb, version)
@@ -146,12 +152,12 @@ func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, versio
 	existing, err := tx.Job.Query().Where(job.JobGroupEQ(oldGroup), job.JobIDEQ(jb.ID)).Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
-			return ErrNotFound
+			return cronsun.ErrNotFound
 		}
 		return err
 	}
 	if version > 0 && existing.Version != version {
-		return ErrValueMayChanged
+		return cronsun.ErrValueMayChanged
 	}
 	if _, err := tx.Job.Delete().Where(job.IDEQ(existing.ID)).Exec(ctx); err != nil {
 		return err
@@ -184,14 +190,18 @@ func (s *sqlJobStore) Move(ctx context.Context, jb *Job, oldGroup string, versio
 	if err != nil {
 		return err
 	}
+	if err := bumpConfigRevision(ctx, tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	jb.Version = saved.Version
+	cronsun.NotifyConfigChanged()
 	return nil
 }
 
-func (s *sqlJobStore) Update(ctx context.Context, jb *Job, version int64) error {
+func (s *sqlJobStore) Update(ctx context.Context, jb *cronsun.Job, version int64) error {
 	if version == 0 {
 		return s.Put(ctx, jb)
 	}
@@ -227,12 +237,16 @@ func (s *sqlJobStore) Update(ctx context.Context, jb *Job, version int64) error 
 		return err
 	}
 	if n == 0 {
-		return ErrValueMayChanged
+		return cronsun.ErrValueMayChanged
+	}
+	if err := bumpConfigRevision(ctx, tx); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	jb.Version = version + 1
+	cronsun.NotifyConfigChanged()
 	return nil
 }
 
@@ -254,7 +268,14 @@ func (s *sqlJobStore) Delete(ctx context.Context, group, id string) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := bumpConfigRevision(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	cronsun.NotifyConfigChanged()
+	return nil
 }
 
 func (s *sqlJobStore) Count(ctx context.Context) (int64, error) {
@@ -287,23 +308,23 @@ type sqlGroupStore struct {
 	backend *sqlBackend
 }
 
-func (s *sqlGroupStore) Get(ctx context.Context, id string) (*Group, error) {
+func (s *sqlGroupStore) Get(ctx context.Context, id string) (*cronsun.Group, error) {
 	e, err := s.backend.client.NodeGroup.Query().Where(nodegroup.GroupIDEQ(id)).Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
-			return nil, ErrNotFound
+			return nil, cronsun.ErrNotFound
 		}
 		return nil, err
 	}
 	return entGroupToGroup(e)
 }
 
-func (s *sqlGroupStore) List(ctx context.Context) ([]*Group, error) {
+func (s *sqlGroupStore) List(ctx context.Context) ([]*cronsun.Group, error) {
 	rows, err := s.backend.client.NodeGroup.Query().Order(nodegroup.ByGroupID(entsql.OrderAsc())).All(ctx)
 	if err != nil {
 		return nil, err
 	}
-	groups := make([]*Group, 0, len(rows))
+	groups := make([]*cronsun.Group, 0, len(rows))
 	for _, e := range rows {
 		g, err := entGroupToGroup(e)
 		if err != nil {
@@ -314,7 +335,7 @@ func (s *sqlGroupStore) List(ctx context.Context) ([]*Group, error) {
 	return groups, nil
 }
 
-func (s *sqlGroupStore) Put(ctx context.Context, g *Group) error {
+func (s *sqlGroupStore) Put(ctx context.Context, g *cronsun.Group) error {
 	nodeIDs, err := groupNodeIDsJSON(g)
 	if err != nil {
 		return err
@@ -348,15 +369,19 @@ func (s *sqlGroupStore) Put(ctx context.Context, g *Group) error {
 		if err != nil {
 			return err
 		}
+		if err := bumpConfigRevision(ctx, tx); err != nil {
+			return err
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
 		g.Version = saved.Version
+		cronsun.NotifyConfigChanged()
 		return nil
 	})
 }
 
-func (s *sqlGroupStore) Update(ctx context.Context, g *Group, version int64) error {
+func (s *sqlGroupStore) Update(ctx context.Context, g *cronsun.Group, version int64) error {
 	if version == 0 {
 		return s.Put(ctx, g)
 	}
@@ -380,12 +405,16 @@ func (s *sqlGroupStore) Update(ctx context.Context, g *Group, version int64) err
 		return err
 	}
 	if n == 0 {
-		return ErrValueMayChanged
+		return cronsun.ErrValueMayChanged
+	}
+	if err := bumpConfigRevision(ctx, tx); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	g.Version = version + 1
+	cronsun.NotifyConfigChanged()
 	return nil
 }
 
@@ -399,7 +428,14 @@ func (s *sqlGroupStore) Delete(ctx context.Context, id string) error {
 	if _, err := tx.NodeGroup.Delete().Where(nodegroup.GroupIDEQ(id)).Exec(ctx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := bumpConfigRevision(ctx, tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	cronsun.NotifyConfigChanged()
+	return nil
 }
 
 func (s *sqlGroupStore) Count(ctx context.Context) (int64, error) {
@@ -412,30 +448,75 @@ type sqlNodeStore struct {
 	backend *sqlBackend
 }
 
-func (s *sqlNodeStore) Get(ctx context.Context, id string) (*Node, error) {
+func (s *sqlNodeStore) Get(ctx context.Context, id string) (*cronsun.Node, error) {
 	e, err := s.backend.client.Node.Query().Where(node.NodeIDEQ(id)).Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
-			return nil, ErrNotFound
+			return nil, cronsun.ErrNotFound
 		}
 		return nil, err
 	}
 	return nodeFromEnt(e), nil
 }
 
-func (s *sqlNodeStore) List(ctx context.Context) ([]*Node, error) {
-	rows, err := s.backend.client.Node.Query().Order(node.ByNodeID(entsql.OrderAsc())).All(ctx)
+func (s *sqlNodeStore) List(ctx context.Context) ([]*cronsun.Node, error) {
+	q := newSQLTimeBuilder(s.backend.dialect)
+	alivedArg := q.bind(true)
+	nowExpr := q.now()
+	query := "SELECT node_id, pid, ip, hostname, node_version, up_time, down_time, alived, expire_at, " + //nolint:gosec // SQL 由静态片段拼接，值均通过占位符绑定
+		"CASE WHEN alived = " + alivedArg + " AND (expire_at IS NULL OR expire_at > " + nowExpr + ") THEN 1 ELSE 0 END AS connected " +
+		"FROM nodes ORDER BY node_id ASC"
+	query, args := q.finish(query)
+	rows, err := s.backend.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	nodes := make([]*Node, 0, len(rows))
-	for _, e := range rows {
-		nodes = append(nodes, nodeFromEnt(e))
+	defer func() { _ = rows.Close() }()
+	nodes := make([]*cronsun.Node, 0, 4)
+	for rows.Next() {
+		n := &cronsun.Node{}
+		var up, down, expire sql.NullTime
+		var connected any
+		if err := rows.Scan(&n.ID, &n.PID, &n.IP, &n.Hostname, &n.Version, &up, &down, &n.Alived, &expire, &connected); err != nil {
+			return nil, err
+		}
+		if up.Valid {
+			n.UpTime = up.Time.UTC()
+		}
+		if down.Valid {
+			n.DownTime = down.Time.UTC()
+		}
+		if expire.Valid {
+			n.ExpireAt = expire.Time.UTC()
+		}
+		n.Connected = sqlBool(connected)
+		nodes = append(nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return nodes, nil
 }
 
-func (s *sqlNodeStore) Upsert(ctx context.Context, n *Node) error {
+// sqlBool 兼容不同数据库驱动对布尔/整数结果的返回类型。
+func sqlBool(v any) bool {
+	switch b := v.(type) {
+	case bool:
+		return b
+	case int64:
+		return b != 0
+	case int:
+		return b != 0
+	case []byte:
+		return string(b) == "1" || strings.EqualFold(string(b), "true")
+	case string:
+		return b == "1" || strings.EqualFold(b, "true")
+	default:
+		return false
+	}
+}
+
+func (s *sqlNodeStore) Upsert(ctx context.Context, n *cronsun.Node) error {
 	return retryUniqueWrite(func() error {
 		tx, err := s.backend.client.Tx(ctx)
 		if err != nil {
@@ -455,7 +536,6 @@ func (s *sqlNodeStore) Upsert(ctx context.Context, n *Node) error {
 				SetNillableUpTime(timePtrIfNotZero(n.UpTime)).
 				SetNillableDownTime(timePtrIfNotZero(n.DownTime)).
 				SetAlived(n.Alived).
-				SetNillableExpireAt(timePtrIfNotZero(n.ExpireAt)).
 				Save(ctx)
 		case err != nil:
 			return err
@@ -476,9 +556,8 @@ func (s *sqlNodeStore) Upsert(ctx context.Context, n *Node) error {
 			} else {
 				update.ClearDownTime()
 			}
-			if exp := timePtrIfNotZero(n.ExpireAt); exp != nil {
-				update.SetExpireAt(*exp)
-			} else {
+			// 在线节点的过期时间只由 Touch 按数据库时间维护；离线时清空。
+			if !n.Alived {
 				update.ClearExpireAt()
 			}
 			_, err = update.Save(ctx)
@@ -496,50 +575,96 @@ func (s *sqlNodeStore) Delete(ctx context.Context, id string) error {
 		return err
 	}
 	if n == 0 {
-		return ErrNotFound
+		return cronsun.ErrNotFound
 	}
 	return nil
 }
 
 func (s *sqlNodeStore) IsAlive(ctx context.Context, id string) (bool, error) {
-	n, err := s.backend.client.Node.Query().Where(
-		node.NodeIDEQ(id),
-		node.AlivedEQ(true),
-		node.Or(node.ExpireAtIsNil(), node.ExpireAtGT(time.Now().UTC())),
-	).Count(ctx)
+	q := newSQLTimeBuilder(s.backend.dialect)
+	query := "SELECT COUNT(*) FROM nodes WHERE node_id = " + q.bind(id) +
+		" AND alived = " + q.bind(true) +
+		" AND (expire_at IS NULL OR expire_at > " + q.now() + ")"
+	query, args := q.finish(query)
+	var n int64
+	if err := s.backend.db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+func (s *sqlNodeStore) Touch(ctx context.Context, id string, ttl time.Duration) (bool, error) {
+	if ttl <= 0 {
+		ttl = time.Second
+	}
+	q := newSQLTimeBuilder(s.backend.dialect)
+	query := "UPDATE nodes SET expire_at = " + q.nowPlus(ttl) + //nolint:gosec // SQL 由静态片段拼接，值均通过占位符绑定
+		", alived = " + q.bind(true) +
+		" WHERE node_id = " + q.bind(id)
+	query, args := q.finish(query)
+	res, err := s.backend.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
 	if err != nil {
 		return false, err
 	}
 	return n > 0, nil
 }
 
-func (s *sqlNodeStore) Touch(ctx context.Context, id string, expireAt time.Time) (bool, error) {
-	n, err := s.backend.client.Node.Update().
-		Where(node.NodeIDEQ(id)).
-		SetExpireAt(utcTime(expireAt)).
-		SetAlived(true).
-		Save(ctx)
+func (s *sqlNodeStore) MarkOffline(ctx context.Context, id string) (bool, error) {
+	q := newSQLTimeBuilder(s.backend.dialect)
+	query := "UPDATE nodes SET alived = " + q.bind(false) + ", expire_at = NULL" + //nolint:gosec // SQL 由静态片段拼接，值均通过占位符绑定
+		" WHERE node_id = " + q.bind(id) +
+		" AND alived = " + q.bind(true) +
+		" AND expire_at IS NOT NULL AND expire_at <= " + q.now()
+	query, args := q.finish(query)
+	res, err := s.backend.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
 	if err != nil {
 		return false, err
 	}
 	return n > 0, nil
 }
 
-func (s *sqlNodeStore) MarkOffline(ctx context.Context, id string, now time.Time) (bool, error) {
-	n, err := s.backend.client.Node.Update().
-		Where(
-			node.NodeIDEQ(id),
-			node.AlivedEQ(true),
-			node.ExpireAtNotNil(),
-			node.ExpireAtLTE(utcTime(now)),
-		).
-		SetAlived(false).
-		ClearExpireAt().
-		Save(ctx)
+func (s *sqlNodeStore) ListExpired(ctx context.Context) ([]*cronsun.Node, error) {
+	q := newSQLTimeBuilder(s.backend.dialect)
+	query := "SELECT node_id, pid, ip, hostname, node_version, up_time, down_time, alived, expire_at " + //nolint:gosec // SQL 由静态片段拼接，值均通过占位符绑定
+		"FROM nodes WHERE alived = " + q.bind(true) +
+		" AND expire_at IS NOT NULL AND expire_at <= " + q.now() +
+		" ORDER BY node_id ASC"
+	query, args := q.finish(query)
+	rows, err := s.backend.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return n > 0, nil
+	defer func() { _ = rows.Close() }()
+	nodes := make([]*cronsun.Node, 0, 4)
+	for rows.Next() {
+		n := &cronsun.Node{}
+		var up, down, expire sql.NullTime
+		if err := rows.Scan(&n.ID, &n.PID, &n.IP, &n.Hostname, &n.Version, &up, &down, &n.Alived, &expire); err != nil {
+			return nil, err
+		}
+		if up.Valid {
+			n.UpTime = up.Time.UTC()
+		}
+		if down.Valid {
+			n.DownTime = down.Time.UTC()
+		}
+		if expire.Valid {
+			n.ExpireAt = expire.Time.UTC()
+		}
+		nodes = append(nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return nodes, nil
 }
 
 // sqlJobLogStore 是 JobLogStore 的 SQL 实现。
@@ -547,7 +672,7 @@ type sqlJobLogStore struct {
 	backend *sqlBackend
 }
 
-func jobLogListSkipLimit(opts LogListOptions) (skip, limit int) {
+func jobLogListSkipLimit(opts cronsun.LogListOptions) (skip, limit int) {
 	page := max(opts.Page, 1)
 	limit = opts.PageSize
 	if limit < 1 {
@@ -556,7 +681,7 @@ func jobLogListSkipLimit(opts LogListOptions) (skip, limit int) {
 	return (page - 1) * limit, limit
 }
 
-func buildJobLogPredicates(filter JobLogFilter) []predicate.JobLog {
+func buildJobLogPredicates(filter cronsun.JobLogFilter) []predicate.JobLog {
 	preds := make([]predicate.JobLog, 0, 8)
 	textSearch := make([]predicate.JobLog, 0, len(filter.Hostnames)+len(filter.Names))
 
@@ -591,7 +716,7 @@ func buildJobLogPredicates(filter JobLogFilter) []predicate.JobLog {
 	return preds
 }
 
-func buildJobLatestLogPredicates(filter JobLogFilter) []predicate.JobLatestLog {
+func buildJobLatestLogPredicates(filter cronsun.JobLogFilter) []predicate.JobLatestLog {
 	preds := make([]predicate.JobLatestLog, 0, 8)
 	textSearch := make([]predicate.JobLatestLog, 0, len(filter.Hostnames)+len(filter.Names))
 
@@ -659,21 +784,21 @@ var jobLatestLogListColumns = []string{
 	joblatestlog.FieldCleanup,
 }
 
-func (s *sqlJobLogStore) Get(ctx context.Context, id string) (*JobLog, error) {
+func (s *sqlJobLogStore) Get(ctx context.Context, id string) (*cronsun.JobLog, error) {
 	if id == "" {
-		return nil, ErrInvalidID
+		return nil, cronsun.ErrInvalidID
 	}
 	e, err := s.backend.client.JobLog.Query().Where(joblog.LogIDEQ(id)).Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
-			return nil, ErrNotFound
+			return nil, cronsun.ErrNotFound
 		}
 		return nil, err
 	}
 	return jobLogFromEnt(e), nil
 }
 
-func (s *sqlJobLogStore) List(ctx context.Context, filter JobLogFilter, opts LogListOptions) (list []*JobLog, total int, err error) {
+func (s *sqlJobLogStore) List(ctx context.Context, filter cronsun.JobLogFilter, opts cronsun.LogListOptions) (list []*cronsun.JobLog, total int, err error) {
 	preds := buildJobLogPredicates(filter)
 	total, err = s.backend.client.JobLog.Query().Where(preds...).Count(ctx)
 	if err != nil {
@@ -681,7 +806,7 @@ func (s *sqlJobLogStore) List(ctx context.Context, filter JobLogFilter, opts Log
 	}
 	skip, limit := jobLogListSkipLimit(opts)
 	orderOpt := entsql.OrderAsc()
-	if opts.Order == SortDesc {
+	if opts.Order == cronsun.SortDesc {
 		orderOpt = entsql.OrderDesc()
 	}
 	rows, err := s.backend.client.JobLog.Query().
@@ -694,14 +819,14 @@ func (s *sqlJobLogStore) List(ctx context.Context, filter JobLogFilter, opts Log
 	if err != nil {
 		return nil, 0, err
 	}
-	list = make([]*JobLog, len(rows))
+	list = make([]*cronsun.JobLog, len(rows))
 	for i, e := range rows {
 		list[i] = jobLogListFromEnt(e)
 	}
 	return list, total, nil
 }
 
-func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter JobLogFilter, opts LogListOptions) (list []*JobLatestLog, total int, err error) {
+func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter cronsun.JobLogFilter, opts cronsun.LogListOptions) (list []*cronsun.JobLatestLog, total int, err error) {
 	preds := buildJobLatestLogPredicates(filter)
 	total, err = s.backend.client.JobLatestLog.Query().Where(preds...).Count(ctx)
 	if err != nil {
@@ -709,7 +834,7 @@ func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter JobLogFilter, op
 	}
 	skip, limit := jobLogListSkipLimit(opts)
 	orderOpt := entsql.OrderAsc()
-	if opts.Order == SortDesc {
+	if opts.Order == cronsun.SortDesc {
 		orderOpt = entsql.OrderDesc()
 	}
 	rows, err := s.backend.client.JobLatestLog.Query().
@@ -722,7 +847,7 @@ func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter JobLogFilter, op
 	if err != nil {
 		return nil, 0, err
 	}
-	list = make([]*JobLatestLog, len(rows))
+	list = make([]*cronsun.JobLatestLog, len(rows))
 	for i, e := range rows {
 		list[i] = jobLatestLogFromEnt(e)
 	}
@@ -731,8 +856,8 @@ func (s *sqlJobLogStore) ListLatest(ctx context.Context, filter JobLogFilter, op
 
 var latestByJobsBatchSize = 500
 
-func (s *sqlJobLogStore) LatestByJobs(ctx context.Context, jobs []JobRef) (map[string]*JobLatestLog, error) {
-	m := make(map[string]*JobLatestLog, len(jobs))
+func (s *sqlJobLogStore) LatestByJobs(ctx context.Context, jobs []cronsun.JobRef) (map[string]*cronsun.JobLatestLog, error) {
+	m := make(map[string]*cronsun.JobLatestLog, len(jobs))
 	if len(jobs) == 0 {
 		return m, nil
 	}
@@ -769,7 +894,7 @@ func (s *sqlJobLogStore) LatestByJobs(ctx context.Context, jobs []JobRef) (map[s
 		}
 		for _, e := range rows {
 			latest := jobLatestLogFromEnt(e)
-			key := JobRef{Group: latest.JobGroup, ID: latest.JobID}.Key()
+			key := cronsun.JobRef{Group: latest.JobGroup, ID: latest.JobID}.Key()
 			if _, ok := wanted[key]; !ok {
 				continue
 			}
@@ -779,7 +904,7 @@ func (s *sqlJobLogStore) LatestByJobs(ctx context.Context, jobs []JobRef) (map[s
 	return m, nil
 }
 
-func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
+func (s *sqlJobLogStore) Create(ctx context.Context, l *cronsun.JobLog) error {
 	if l.ID == "" {
 		l.ID = newRecordID()
 	}
@@ -830,8 +955,6 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 				SetNodeID(l.Node).
 				SetHostname(l.Hostname).
 				SetIP(l.IP).
-				SetCommand(l.Command).
-				SetOutput(l.Output).
 				SetSuccess(l.Success).
 				SetBeginTime(utcTime(l.BeginTime)).
 				SetEndTime(utcTime(l.EndTime))
@@ -850,8 +973,6 @@ func (s *sqlJobLogStore) Create(ctx context.Context, l *JobLog) error {
 				SetName(l.Name).
 				SetHostname(l.Hostname).
 				SetIP(l.IP).
-				SetCommand(l.Command).
-				SetOutput(l.Output).
 				SetSuccess(l.Success).
 				SetBeginTime(utcTime(l.BeginTime)).
 				SetEndTime(utcTime(l.EndTime))
@@ -955,7 +1076,7 @@ func (s *sqlJobLogStore) Cleanup(ctx context.Context, now time.Time, expiration 
 	return errors.Join(errLog, errLatest, errOrphan)
 }
 
-func (s *sqlJobLogStore) UpdateNodeRefs(ctx context.Context, update LogNodeRefUpdate) error {
+func (s *sqlJobLogStore) UpdateNodeRefs(ctx context.Context, update cronsun.LogNodeRefUpdate) error {
 	if update.NewNodeID == "" && update.Hostname == "" && update.IP == "" {
 		return nil
 	}
@@ -999,7 +1120,7 @@ type sqlAccountStore struct {
 	backend *sqlBackend
 }
 
-func (s *sqlAccountStore) List(ctx context.Context, query AccountQuery) ([]*Account, error) {
+func (s *sqlAccountStore) List(ctx context.Context, query cronsun.AccountQuery) ([]*cronsun.Account, error) {
 	q := s.backend.client.Account.Query()
 	if query.Role != 0 {
 		q = q.Where(account.RoleEQ(int(query.Role)))
@@ -1011,25 +1132,25 @@ func (s *sqlAccountStore) List(ctx context.Context, query AccountQuery) ([]*Acco
 	if err != nil {
 		return nil, err
 	}
-	list := make([]*Account, len(rows))
+	list := make([]*cronsun.Account, len(rows))
 	for i, e := range rows {
 		list[i] = accountFromEnt(e)
 	}
 	return list, nil
 }
 
-func (s *sqlAccountStore) GetByEmail(ctx context.Context, email string) (*Account, error) {
+func (s *sqlAccountStore) GetByEmail(ctx context.Context, email string) (*cronsun.Account, error) {
 	e, err := s.backend.client.Account.Query().Where(account.EmailEQ(email)).Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
-			return nil, ErrNotFound
+			return nil, cronsun.ErrNotFound
 		}
 		return nil, err
 	}
 	return accountFromEnt(e), nil
 }
 
-func (s *sqlAccountStore) Create(ctx context.Context, a *Account) error {
+func (s *sqlAccountStore) Create(ctx context.Context, a *cronsun.Account) error {
 	if a.ID == "" {
 		a.ID = newRecordID()
 	}
@@ -1050,7 +1171,7 @@ func (s *sqlAccountStore) Create(ctx context.Context, a *Account) error {
 	return err
 }
 
-func (s *sqlAccountStore) Update(ctx context.Context, email string, update AccountUpdate) error {
+func (s *sqlAccountStore) Update(ctx context.Context, email string, update cronsun.AccountUpdate) error {
 	if update.Empty() {
 		return nil
 	}
@@ -1078,14 +1199,14 @@ func (s *sqlAccountStore) Update(ctx context.Context, email string, update Accou
 		return err
 	}
 	if n == 0 {
-		return ErrNotFound
+		return cronsun.ErrNotFound
 	}
 	return nil
 }
 
 func (s *sqlAccountStore) Ban(ctx context.Context, email string) error {
-	status := UserBanned
-	return s.Update(ctx, email, AccountUpdate{Status: &status})
+	status := cronsun.UserBanned
+	return s.Update(ctx, email, cronsun.AccountUpdate{Status: &status})
 }
 
 func (s *sqlAccountStore) EnsureIndex(ctx context.Context) error {
@@ -1098,54 +1219,43 @@ type sqlSessionStore struct {
 }
 
 func (s *sqlSessionStore) Get(ctx context.Context, key string) ([]byte, error) {
-	e, err := s.backend.client.Session.Query().Where(session.SessionKeyEQ(key)).Only(ctx)
-	if err != nil {
-		if ent.IsNotFound(err) {
-			return nil, ErrNotFound
+	q := newSQLTimeBuilder(s.backend.dialect)
+	query := "SELECT data FROM sessions WHERE session_key = " + q.bind(key) +
+		" AND expire_at > " + q.now()
+	query, args := q.finish(query)
+	var data []byte
+	if err := s.backend.db.QueryRowContext(ctx, query, args...).Scan(&data); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, cronsun.ErrNotFound
 		}
 		return nil, err
 	}
-	if !e.ExpireAt.After(time.Now().UTC()) {
-		_, _ = s.backend.client.Session.Delete().Where(session.IDEQ(e.ID)).Exec(ctx)
-		return nil, ErrNotFound
-	}
-	data := make([]byte, len(e.Data))
-	copy(data, e.Data)
-	return data, nil
+	out := make([]byte, len(data))
+	copy(out, data)
+	return out, nil
 }
 
 func (s *sqlSessionStore) Put(ctx context.Context, key string, data []byte, ttl time.Duration) error {
 	if ttl <= 0 {
 		ttl = time.Second
 	}
-	expireAt := time.Now().UTC().Add(ttl)
 	return retryUniqueWrite(func() error {
-		tx, err := s.backend.client.Tx(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback() }()
-
-		existing, err := tx.Session.Query().Where(session.SessionKeyEQ(key)).Only(ctx)
-		switch {
-		case ent.IsNotFound(err):
-			_, err = tx.Session.Create().
-				SetSessionKey(key).
-				SetData(data).
-				SetExpireAt(expireAt).
-				Save(ctx)
-		case err != nil:
-			return err
+		q := newSQLTimeBuilder(s.backend.dialect)
+		keyArg := q.bind(key)
+		dataArg := q.bind(data)
+		expArg := q.nowPlus(ttl)
+		var query string
+		switch s.backend.dialect {
+		case dialectMySQL:
+			query = "INSERT INTO `sessions` (`session_key`, `data`, `expire_at`) VALUES (" + keyArg + ", " + dataArg + ", " + expArg + ") " +
+				"ON DUPLICATE KEY UPDATE `data` = VALUES(`data`), `expire_at` = VALUES(`expire_at`)"
 		default:
-			_, err = tx.Session.UpdateOneID(existing.ID).
-				SetData(data).
-				SetExpireAt(expireAt).
-				Save(ctx)
+			query = "INSERT INTO \"sessions\" (\"session_key\", \"data\", \"expire_at\") VALUES (" + keyArg + ", " + dataArg + ", " + expArg + ") " +
+				"ON CONFLICT (\"session_key\") DO UPDATE SET \"data\" = excluded.\"data\", \"expire_at\" = excluded.\"expire_at\""
 		}
-		if err != nil {
-			return err
-		}
-		return tx.Commit()
+		query, args := q.finish(query)
+		_, err := s.backend.db.ExecContext(ctx, query, args...)
+		return err
 	})
 }
 
@@ -1153,12 +1263,16 @@ func (s *sqlSessionStore) Touch(ctx context.Context, key string, ttl time.Durati
 	if ttl <= 0 {
 		ttl = time.Second
 	}
-	now := time.Now().UTC()
-	expireAt := now.Add(ttl)
-	n, err := s.backend.client.Session.Update().
-		Where(session.SessionKeyEQ(key), session.ExpireAtGT(now)).
-		SetExpireAt(expireAt).
-		Save(ctx)
+	q := newSQLTimeBuilder(s.backend.dialect)
+	query := "UPDATE sessions SET expire_at = " + q.nowPlus(ttl) + //nolint:gosec // SQL 由静态片段拼接，值均通过占位符绑定
+		" WHERE session_key = " + q.bind(key) +
+		" AND expire_at > " + q.now()
+	query, args := q.finish(query)
+	res, err := s.backend.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
 	if err != nil {
 		return false, err
 	}
@@ -1166,7 +1280,8 @@ func (s *sqlSessionStore) Touch(ctx context.Context, key string, ttl time.Durati
 }
 
 func (s *sqlSessionStore) Delete(ctx context.Context, key string) error {
-	_, err := s.backend.client.Session.Delete().Where(session.SessionKeyEQ(key)).Exec(ctx)
+	_, err := s.backend.db.ExecContext(ctx,
+		rebind(s.backend.dialect, "DELETE FROM sessions WHERE session_key = ?"), key)
 	return err
 }
 
@@ -1175,18 +1290,23 @@ type sqlStatStore struct {
 	backend *sqlBackend
 }
 
-func (s *sqlStatStore) JobStat(ctx context.Context) (*StatExecuted, error) {
-	e, err := s.backend.client.Stat.Query().Where(stat.NameEQ("job")).First(ctx)
-	if err != nil {
-		if ent.IsNotFound(err) {
-			return nil, ErrNotFound
-		}
+func (s *sqlStatStore) JobStat(ctx context.Context) (*cronsun.StatExecuted, error) {
+	// 总计由按日统计汇总得到，避免每次任务结束都对 ("job","") 单行加锁累加。
+	query := rebind(s.backend.dialect,
+		"SELECT COUNT(*), COALESCE(SUM(total), 0), COALESCE(SUM(successed), 0), COALESCE(SUM(failed), 0) "+
+			"FROM stats WHERE name = ?")
+	var count, total, successed, failed int64
+	if err := s.backend.db.QueryRowContext(ctx, query, "job-day").
+		Scan(&count, &total, &successed, &failed); err != nil {
 		return nil, err
 	}
-	return statFromEnt(e), nil
+	if count == 0 {
+		return nil, cronsun.ErrNotFound
+	}
+	return &cronsun.StatExecuted{Total: total, Successed: successed, Failed: failed}, nil
 }
 
-func (s *sqlStatStore) JobDailyStats(ctx context.Context, begin, end time.Time) ([]*StatExecuted, error) {
+func (s *sqlStatStore) JobDailyStats(ctx context.Context, begin, end time.Time) ([]*cronsun.StatExecuted, error) {
 	dateList := make([]string, 0, 8)
 	cur := begin
 	for {
@@ -1203,7 +1323,7 @@ func (s *sqlStatStore) JobDailyStats(ctx context.Context, begin, end time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	list := make([]*StatExecuted, len(rows))
+	list := make([]*cronsun.StatExecuted, len(rows))
 	for i, e := range rows {
 		list[i] = statFromEnt(e)
 	}
@@ -1217,15 +1337,10 @@ func (s *sqlStatStore) IncrJobStat(ctx context.Context, date string, success boo
 	} else {
 		fail = 1
 	}
-	err1 := s.incrStat(ctx, "job-day", date, succ, fail)
-	if err1 != nil {
-		err1 = fmt.Errorf("increase stat.job %w", err1)
+	if err := s.incrStat(ctx, "job-day", date, succ, fail); err != nil {
+		return fmt.Errorf("increase stat.job %w", err)
 	}
-	err2 := s.incrStat(ctx, "job", "", succ, fail)
-	if err2 != nil {
-		err2 = fmt.Errorf("increase stat.job %w", err2)
-	}
-	return errors.Join(err1, err2)
+	return nil
 }
 
 func (s *sqlStatStore) incrStat(ctx context.Context, name, date string, success, failed int64) error {

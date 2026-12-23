@@ -39,6 +39,18 @@ var (
 			},
 		},
 	}
+	// ConfigRevisionsColumns holds the columns for the "config_revisions" table.
+	ConfigRevisionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "revision", Type: field.TypeInt64, Default: 0},
+		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+	}
+	// ConfigRevisionsTable holds the schema information for the "config_revisions" table.
+	ConfigRevisionsTable = &schema.Table{
+		Name:       "config_revisions",
+		Columns:    ConfigRevisionsColumns,
+		PrimaryKey: []*schema.Column{ConfigRevisionsColumns[0]},
+	}
 	// InstructionsColumns holds the columns for the "instructions" table.
 	InstructionsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -117,8 +129,6 @@ var (
 		{Name: "node_id", Type: field.TypeString, Size: 128, Default: ""},
 		{Name: "hostname", Type: field.TypeString, Size: 255, Default: ""},
 		{Name: "ip", Type: field.TypeString, Size: 64, Default: ""},
-		{Name: "command", Type: field.TypeString, Nullable: true, Size: 2147483647},
-		{Name: "output", Type: field.TypeString, Nullable: true, Size: 2147483647},
 		{Name: "success", Type: field.TypeBool, Default: false},
 		{Name: "begin_time", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
 		{Name: "end_time", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
@@ -143,7 +153,7 @@ var (
 			{
 				Name:    "joblatestlog_begin_time",
 				Unique:  false,
-				Columns: []*schema.Column{JobLatestLogsColumns[13]},
+				Columns: []*schema.Column{JobLatestLogsColumns[11]},
 			},
 			{
 				Name:    "joblatestlog_job_id",
@@ -294,6 +304,25 @@ var (
 			},
 		},
 	}
+	// NoticesColumns holds the columns for the "notices" table.
+	NoticesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "payload", Type: field.TypeString, Nullable: true, Size: 2147483647},
+		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"mysql": "datetime(3)"}},
+	}
+	// NoticesTable holds the schema information for the "notices" table.
+	NoticesTable = &schema.Table{
+		Name:       "notices",
+		Columns:    NoticesColumns,
+		PrimaryKey: []*schema.Column{NoticesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "notice_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{NoticesColumns[2]},
+			},
+		},
+	}
 	// ProcsColumns holds the columns for the "procs" table.
 	ProcsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -378,6 +407,7 @@ var (
 	// Tables holds all the tables in the schema.
 	Tables = []*schema.Table{
 		AccountsTable,
+		ConfigRevisionsTable,
 		InstructionsTable,
 		JobsTable,
 		JobLatestLogsTable,
@@ -385,6 +415,7 @@ var (
 		JobLogsTable,
 		NodesTable,
 		NodeGroupsTable,
+		NoticesTable,
 		ProcsTable,
 		SessionsTable,
 		StatsTable,

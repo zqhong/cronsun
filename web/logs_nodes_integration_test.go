@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/shunfei/cronsun"
+	"github.com/shunfei/cronsun/storage/sqlstore"
 )
 
 func TestIntegrationJobLogs(t *testing.T) {
@@ -331,7 +332,7 @@ func TestIntegrationOverview(t *testing.T) {
 
 		today := now.Format("2006-01-02")
 		yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
-		client := cronsun.GetSQLStorage().Client()
+		client := sqlstore.GetStorage().Client()
 		ctx := context.Background()
 		_, err := client.Stat.Create().SetName("job").SetDate("").SetTotal(7).SetSuccessed(5).SetFailed(2).Save(ctx)
 		require.NoError(t, err)

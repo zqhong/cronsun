@@ -1,4 +1,4 @@
-package cronsun
+package sqlstore
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/ent/joblatestlog"
 	"github.com/shunfei/cronsun/ent/joblock"
@@ -50,13 +51,13 @@ func TestSQLOpenAndJobStore(t *testing.T) {
 	ctx := context.Background()
 	repo := s.Repository()
 
-	job := &Job{
+	job := &cronsun.Job{
 		ID:      "j1",
 		Name:    "job1",
 		Group:   "g1",
 		Command: "echo hi",
 		User:    "root",
-		Rules:   []*JobRule{{ID: "r1", Timer: "0 0 * * *", NodeIDs: []string{"n1"}}},
+		Rules:   []*cronsun.JobRule{{ID: "r1", Timer: "0 0 * * *", NodeIDs: []string{"n1"}}},
 		To:      []string{"a@b.c"},
 	}
 	require.NoError(t, repo.Jobs.Put(ctx, job))
@@ -75,7 +76,7 @@ func TestSQLOpenAndJobStore(t *testing.T) {
 	assert.Equal(t, []string{"a@b.c"}, got.To)
 
 	_, err = repo.Jobs.Get(ctx, "g1", "missing")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 
 	got.Name = "updated"
 	require.NoError(t, repo.Jobs.Update(ctx, got, v1))
@@ -84,7 +85,7 @@ func TestSQLOpenAndJobStore(t *testing.T) {
 	stale := *got
 	stale.Version = v1
 	err = repo.Jobs.Update(ctx, &stale, v1)
-	assert.ErrorIs(t, err, ErrValueMayChanged)
+	assert.ErrorIs(t, err, cronsun.ErrValueMayChanged)
 
 	// version 0 退化为无条件写入
 	stale.Name = "force"
@@ -94,8 +95,8 @@ func TestSQLOpenAndJobStore(t *testing.T) {
 	assert.Equal(t, "force", got2.Name)
 	assert.Equal(t, got.Version+1, got2.Version)
 
-	require.NoError(t, repo.Jobs.Put(ctx, &Job{ID: "j2", Name: "j2", Group: "g2", Command: "true"}))
-	require.NoError(t, repo.Jobs.Put(ctx, &Job{ID: "j0", Name: "j0", Group: "g1", Command: "true"}))
+	require.NoError(t, repo.Jobs.Put(ctx, &cronsun.Job{ID: "j2", Name: "j2", Group: "g2", Command: "true"}))
+	require.NoError(t, repo.Jobs.Put(ctx, &cronsun.Job{ID: "j0", Name: "j0", Group: "g1", Command: "true"}))
 
 	all, err := repo.Jobs.List(ctx, "")
 	require.NoError(t, err)
@@ -117,7 +118,7 @@ func TestSQLOpenAndJobStore(t *testing.T) {
 
 	require.NoError(t, repo.Jobs.Delete(ctx, "g1", "j1"))
 	_, err = repo.Jobs.Get(ctx, "g1", "j1")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 	// 删除不存在的任务不报错
 	require.NoError(t, repo.Jobs.Delete(ctx, "g1", "j1"))
 }
@@ -128,23 +129,23 @@ func TestSQLJobLogStore(t *testing.T) {
 	repo := s.Repository()
 	now := time.Now().Truncate(time.Millisecond)
 
-	l1 := &JobLog{
+	l1 := &cronsun.JobLog{
 		JobID: "job-a", JobGroup: "g1", Name: "Alpha Job", Node: "n1",
 		Hostname: "host-a", IP: "10.0.0.1", Command: "echo a", Output: "out-a",
 		Success: true, BeginTime: now.Add(-48 * time.Hour), EndTime: now.Add(-48*time.Hour + time.Minute),
 	}
-	l2 := &JobLog{
+	l2 := &cronsun.JobLog{
 		JobID: "job-b", JobGroup: "g1", Name: "Beta Job", Node: "n2",
 		Hostname: "host-b", IP: "10.0.0.2", Command: "echo b", Output: "err-b",
 		Success: false, BeginTime: now.Add(-24 * time.Hour), EndTime: now.Add(-24*time.Hour + 2*time.Minute),
 		Cleanup: now.Add(-time.Hour),
 	}
-	l3 := &JobLog{
+	l3 := &cronsun.JobLog{
 		JobID: "job-a", JobGroup: "g1", Name: "Alpha Job", Node: "n1",
 		Hostname: "host-c", IP: "10.0.0.3", Command: "echo c", Output: "out-c",
 		Success: true, BeginTime: now.Add(-10 * time.Minute), EndTime: now.Add(-9 * time.Minute),
 	}
-	for _, l := range []*JobLog{l1, l2, l3} {
+	for _, l := range []*cronsun.JobLog{l1, l2, l3} {
 		require.NoError(t, repo.JobLogs.Create(ctx, l))
 		require.NotEmpty(t, l.ID)
 	}
@@ -157,11 +158,11 @@ func TestSQLJobLogStore(t *testing.T) {
 	assert.True(t, got.Cleanup.IsZero())
 
 	_, err = repo.JobLogs.Get(ctx, "missing")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 	_, err = repo.JobLogs.Get(ctx, "")
-	assert.ErrorIs(t, err, ErrInvalidID)
+	assert.ErrorIs(t, err, cronsun.ErrInvalidID)
 
-	list, total, err := repo.JobLogs.List(ctx, JobLogFilter{}, LogListOptions{Order: SortDesc})
+	list, total, err := repo.JobLogs.List(ctx, cronsun.JobLogFilter{}, cronsun.LogListOptions{Order: cronsun.SortDesc})
 	require.NoError(t, err)
 	assert.Equal(t, 3, total)
 	require.Len(t, list, 3)
@@ -169,42 +170,42 @@ func TestSQLJobLogStore(t *testing.T) {
 	assert.Empty(t, list[0].Command)
 	assert.Empty(t, list[0].Output)
 
-	list, total, err = repo.JobLogs.List(ctx, JobLogFilter{}, LogListOptions{Page: 2, PageSize: 2, Order: SortDesc})
+	list, total, err = repo.JobLogs.List(ctx, cronsun.JobLogFilter{}, cronsun.LogListOptions{Page: 2, PageSize: 2, Order: cronsun.SortDesc})
 	require.NoError(t, err)
 	assert.Equal(t, 3, total)
 	require.Len(t, list, 1)
 	assert.Equal(t, l1.ID, list[0].ID)
 
-	list, _, err = repo.JobLogs.List(ctx, JobLogFilter{Hostnames: []string{"HOST-A"}}, LogListOptions{})
+	list, _, err = repo.JobLogs.List(ctx, cronsun.JobLogFilter{Hostnames: []string{"HOST-A"}}, cronsun.LogListOptions{})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, l1.ID, list[0].ID)
 
-	list, _, err = repo.JobLogs.List(ctx, JobLogFilter{Names: []string{"alpha", "BETA"}}, LogListOptions{Order: SortAsc})
+	list, _, err = repo.JobLogs.List(ctx, cronsun.JobLogFilter{Names: []string{"alpha", "BETA"}}, cronsun.LogListOptions{Order: cronsun.SortAsc})
 	require.NoError(t, err)
 	require.Len(t, list, 3)
 	assert.Equal(t, []string{l1.ID, l2.ID, l3.ID}, []string{list[0].ID, list[1].ID, list[2].ID})
 
-	list, _, err = repo.JobLogs.List(ctx, JobLogFilter{IPs: []string{"10.0.0.1"}}, LogListOptions{})
+	list, _, err = repo.JobLogs.List(ctx, cronsun.JobLogFilter{IPs: []string{"10.0.0.1"}}, cronsun.LogListOptions{})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, l1.ID, list[0].ID)
 
-	list, _, err = repo.JobLogs.List(ctx, JobLogFilter{JobIDs: []string{"job-a"}, FailedOnly: true}, LogListOptions{})
+	list, _, err = repo.JobLogs.List(ctx, cronsun.JobLogFilter{JobIDs: []string{"job-a"}, FailedOnly: true}, cronsun.LogListOptions{})
 	require.NoError(t, err)
 	assert.Empty(t, list)
 
-	list, _, err = repo.JobLogs.List(ctx, JobLogFilter{Begin: now.Add(-20 * time.Hour)}, LogListOptions{Order: SortDesc})
+	list, _, err = repo.JobLogs.List(ctx, cronsun.JobLogFilter{Begin: now.Add(-20 * time.Hour)}, cronsun.LogListOptions{Order: cronsun.SortDesc})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, l3.ID, list[0].ID)
 
-	list, _, err = repo.JobLogs.List(ctx, JobLogFilter{EndExclusive: now.Add(-30 * time.Hour)}, LogListOptions{})
+	list, _, err = repo.JobLogs.List(ctx, cronsun.JobLogFilter{EndExclusive: now.Add(-30 * time.Hour)}, cronsun.LogListOptions{})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, l1.ID, list[0].ID)
 
-	latest, total, err := repo.JobLogs.ListLatest(ctx, JobLogFilter{}, LogListOptions{Order: SortDesc})
+	latest, total, err := repo.JobLogs.ListLatest(ctx, cronsun.JobLogFilter{}, cronsun.LogListOptions{Order: cronsun.SortDesc})
 	require.NoError(t, err)
 	// 最新日志按 (node_id, job_group, job_id) 唯一：l1 与 l3 同节点同任务，只保留最新一行。
 	assert.Equal(t, 2, total)
@@ -215,30 +216,30 @@ func TestSQLJobLogStore(t *testing.T) {
 	assert.Equal(t, l3.ID, latest[0].ID)
 	assert.Equal(t, l2.ID, latest[1].RefLogID)
 
-	m, err := repo.JobLogs.LatestByJobs(ctx, []JobRef{
+	m, err := repo.JobLogs.LatestByJobs(ctx, []cronsun.JobRef{
 		{Group: "g1", ID: "job-a"},
 		{Group: "g1", ID: "job-b"},
 	})
 	require.NoError(t, err)
 	require.Len(t, m, 2)
-	assert.Equal(t, l3.ID, m[JobRef{Group: "g1", ID: "job-a"}.Key()].RefLogID)
-	assert.Equal(t, l2.ID, m[JobRef{Group: "g1", ID: "job-b"}.Key()].RefLogID)
-	assert.Empty(t, m[JobRef{Group: "g1", ID: "job-a"}.Key()].Command)
+	assert.Equal(t, l3.ID, m[cronsun.JobRef{Group: "g1", ID: "job-a"}.Key()].RefLogID)
+	assert.Equal(t, l2.ID, m[cronsun.JobRef{Group: "g1", ID: "job-b"}.Key()].RefLogID)
+	assert.Empty(t, m[cronsun.JobRef{Group: "g1", ID: "job-a"}.Key()].Command)
 
 	// 同节点同任务再次执行更新最新日志
-	l4 := &JobLog{
+	l4 := &cronsun.JobLog{
 		JobID: "job-a", JobGroup: "g1", Name: "Alpha Job", Node: "n1",
 		Hostname: "host-c", IP: "10.0.0.3", Command: "echo d", Output: "out-d",
 		Success: false, BeginTime: now, EndTime: now.Add(time.Second),
 	}
 	require.NoError(t, repo.JobLogs.Create(ctx, l4))
-	m, err = repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "job-a"}})
+	m, err = repo.JobLogs.LatestByJobs(ctx, []cronsun.JobRef{{Group: "g1", ID: "job-a"}})
 	require.NoError(t, err)
 	require.Len(t, m, 1)
-	assert.Equal(t, l4.ID, m[JobRef{Group: "g1", ID: "job-a"}.Key()].RefLogID)
-	assert.False(t, m[JobRef{Group: "g1", ID: "job-a"}.Key()].Success)
+	assert.Equal(t, l4.ID, m[cronsun.JobRef{Group: "g1", ID: "job-a"}.Key()].RefLogID)
+	assert.False(t, m[cronsun.JobRef{Group: "g1", ID: "job-a"}.Key()].Success)
 
-	require.NoError(t, repo.JobLogs.UpdateNodeRefs(ctx, LogNodeRefUpdate{
+	require.NoError(t, repo.JobLogs.UpdateNodeRefs(ctx, cronsun.LogNodeRefUpdate{
 		OldNodeID: "n1", NewNodeID: "n1-new", Hostname: "host-new", IP: "10.0.0.9",
 	}))
 	got, err = repo.JobLogs.Get(ctx, l1.ID)
@@ -250,9 +251,9 @@ func TestSQLJobLogStore(t *testing.T) {
 	// cleanup: l2 的 cleanup 已到；l1 的 endTime 早于 cutoff 且无 cleanup
 	require.NoError(t, repo.JobLogs.Cleanup(ctx, now, 24*time.Hour))
 	_, err = repo.JobLogs.Get(ctx, l1.ID)
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 	_, err = repo.JobLogs.Get(ctx, l2.ID)
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 	_, err = repo.JobLogs.Get(ctx, l3.ID)
 	require.NoError(t, err)
 
@@ -264,9 +265,9 @@ func TestSQLAccountStore(t *testing.T) {
 	ctx := context.Background()
 	store := s.Repository().Accounts
 
-	a := &Account{
-		Role: Administrator, Email: "admin@example.com", Password: "pwd",
-		Salt: "salt", Status: UserActived, Unchangeable: true,
+	a := &cronsun.Account{
+		Role: cronsun.Administrator, Email: "admin@example.com", Password: "pwd",
+		Salt: "salt", Status: cronsun.UserActived, Unchangeable: true,
 	}
 	require.NoError(t, store.Create(ctx, a))
 	assert.NotEmpty(t, a.ID)
@@ -274,48 +275,48 @@ func TestSQLAccountStore(t *testing.T) {
 	got, err := store.GetByEmail(ctx, "admin@example.com")
 	require.NoError(t, err)
 	assert.Equal(t, a.ID, got.ID)
-	assert.Equal(t, Administrator, got.Role)
+	assert.Equal(t, cronsun.Administrator, got.Role)
 	assert.True(t, got.Unchangeable)
 
 	_, err = store.GetByEmail(ctx, "missing@example.com")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 
-	require.Error(t, store.Create(ctx, &Account{Email: "admin@example.com"}))
+	require.Error(t, store.Create(ctx, &cronsun.Account{Email: "admin@example.com"}))
 
-	require.NoError(t, store.Create(ctx, &Account{
-		Role: Developer, Email: "dev@example.com", Status: UserActived,
+	require.NoError(t, store.Create(ctx, &cronsun.Account{
+		Role: cronsun.Developer, Email: "dev@example.com", Status: cronsun.UserActived,
 	}))
 
-	list, err := store.List(ctx, AccountQuery{})
+	list, err := store.List(ctx, cronsun.AccountQuery{})
 	require.NoError(t, err)
 	assert.Len(t, list, 2)
 
-	list, err = store.List(ctx, AccountQuery{Role: Developer, Status: UserActived})
+	list, err = store.List(ctx, cronsun.AccountQuery{Role: cronsun.Developer, Status: cronsun.UserActived})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, "dev@example.com", list[0].Email)
 
 	newEmail := "admin2@example.com"
-	role := Reporter
-	status := UserBanned
+	role := cronsun.Reporter
+	status := cronsun.UserBanned
 	session := "sess"
-	require.NoError(t, store.Update(ctx, "admin@example.com", AccountUpdate{
+	require.NoError(t, store.Update(ctx, "admin@example.com", cronsun.AccountUpdate{
 		Email: &newEmail, Role: &role, Status: &status, Session: &session,
 	}))
 	_, err = store.GetByEmail(ctx, "admin@example.com")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 	got, err = store.GetByEmail(ctx, "admin2@example.com")
 	require.NoError(t, err)
-	assert.Equal(t, Reporter, got.Role)
-	assert.Equal(t, UserBanned, got.Status)
+	assert.Equal(t, cronsun.Reporter, got.Role)
+	assert.Equal(t, cronsun.UserBanned, got.Status)
 	assert.Equal(t, "sess", got.Session)
 
-	assert.ErrorIs(t, store.Update(ctx, "missing@example.com", AccountUpdate{Session: &session}), ErrNotFound)
-	require.NoError(t, store.Update(ctx, "admin2@example.com", AccountUpdate{}))
+	assert.ErrorIs(t, store.Update(ctx, "missing@example.com", cronsun.AccountUpdate{Session: &session}), cronsun.ErrNotFound)
+	require.NoError(t, store.Update(ctx, "admin2@example.com", cronsun.AccountUpdate{}))
 	require.NoError(t, store.Ban(ctx, "dev@example.com"))
 	got, err = store.GetByEmail(ctx, "dev@example.com")
 	require.NoError(t, err)
-	assert.Equal(t, UserBanned, got.Status)
+	assert.Equal(t, cronsun.UserBanned, got.Status)
 	require.NoError(t, store.EnsureIndex(ctx))
 }
 
@@ -337,11 +338,11 @@ func TestSQLSessionStore(t *testing.T) {
 	require.NoError(t, store.Put(ctx, "/sess/short", []byte("x"), 50*time.Millisecond))
 	time.Sleep(100 * time.Millisecond)
 	_, err = store.Get(ctx, "/sess/short")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 
 	require.NoError(t, store.Delete(ctx, "/sess/a"))
 	_, err = store.Get(ctx, "/sess/a")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 	require.NoError(t, store.Delete(ctx, "/sess/missing"))
 }
 
@@ -351,7 +352,7 @@ func TestSQLStatStore(t *testing.T) {
 	store := s.Repository().Stats
 
 	_, err := store.JobStat(ctx)
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 
 	today := time.Now().Format("2006-01-02")
 	yesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
@@ -359,6 +360,10 @@ func TestSQLStatStore(t *testing.T) {
 	require.NoError(t, store.IncrJobStat(ctx, today, true))
 	require.NoError(t, store.IncrJobStat(ctx, today, false))
 	require.NoError(t, store.IncrJobStat(ctx, yesterday, true))
+
+	// 历史遗留的 ("job","") 汇总行不应再影响总计
+	_, err = s.Client().Stat.Create().SetName("job").SetDate("").SetTotal(999).SetSuccessed(999).SetFailed(999).Save(ctx)
+	require.NoError(t, err)
 
 	stat, err := store.JobStat(ctx)
 	require.NoError(t, err)
@@ -382,11 +387,10 @@ func TestSQLNodeStore(t *testing.T) {
 	ctx := context.Background()
 	store := s.Repository().Nodes
 	now := time.Now().Truncate(time.Millisecond)
-	expire := now.Add(time.Minute)
 
-	n := &Node{
+	n := &cronsun.Node{
 		ID: "n1", PID: "123", IP: "10.0.0.1", Hostname: "host1",
-		Version: "v1", UpTime: now, Alived: true, ExpireAt: expire,
+		Version: "v1", UpTime: now, Alived: true,
 	}
 	require.NoError(t, store.Upsert(ctx, n))
 
@@ -398,38 +402,19 @@ func TestSQLNodeStore(t *testing.T) {
 	assert.Equal(t, "v1", got.Version)
 	assert.True(t, got.Alived)
 	assert.Equal(t, now.Unix(), got.UpTime.Unix())
-	assert.Equal(t, expire.Unix(), got.ExpireAt.Unix())
+	// Upsert 不再接受客户端过期时间，在线续期统一由 Touch 按存储层时间计算。
+	assert.True(t, got.ExpireAt.IsZero())
 
-	// Touch 续期并维持在线
-	newExpire := now.Add(2 * time.Minute)
-	touched, err := store.Touch(ctx, "n1", newExpire)
+	// Touch 按 ttl 续期并维持在线（过期时间由存储层计算）
+	before := time.Now().UTC()
+	touched, err := store.Touch(ctx, "n1", time.Minute)
 	require.NoError(t, err)
 	assert.True(t, touched)
 	got, err = store.Get(ctx, "n1")
 	require.NoError(t, err)
-	assert.Equal(t, newExpire.Unix(), got.ExpireAt.Unix())
-
-	// 未过期时 MarkOffline 不应生效
-	claimed, err := store.MarkOffline(ctx, "n1", now)
-	require.NoError(t, err)
-	assert.False(t, claimed)
-
-	// 过期后 MarkOffline 只认领一次，并清空过期时间、置为离线
-	claimed, err = store.MarkOffline(ctx, "n1", newExpire.Add(time.Second))
-	require.NoError(t, err)
-	assert.True(t, claimed)
-	claimed, err = store.MarkOffline(ctx, "n1", newExpire.Add(time.Second))
-	require.NoError(t, err)
-	assert.False(t, claimed)
-	got, err = store.Get(ctx, "n1")
-	require.NoError(t, err)
-	assert.False(t, got.Alived)
-	assert.True(t, got.ExpireAt.IsZero())
-
-	// Upsert 可恢复在线并写回过期时间
-	n.Alived = true
-	n.ExpireAt = now.Add(3 * time.Minute)
-	require.NoError(t, store.Upsert(ctx, n))
+	assert.True(t, got.Alived)
+	assert.True(t, got.ExpireAt.After(before.Add(50*time.Second)))
+	assert.True(t, got.ExpireAt.Before(before.Add(70*time.Second)))
 
 	alive, err := store.IsAlive(ctx, "n1")
 	require.NoError(t, err)
@@ -437,6 +422,53 @@ func TestSQLNodeStore(t *testing.T) {
 	alive, err = store.IsAlive(ctx, "missing")
 	require.NoError(t, err)
 	assert.False(t, alive)
+
+	// 未过期时 MarkOffline 不应生效，ListExpired 也不返回
+	claimed, err := store.MarkOffline(ctx, "n1")
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	expired, err := store.ListExpired(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, expired)
+
+	// 用短租约触发过期：IsAlive 为 false，ListExpired 列出，MarkOffline 只认领一次
+	touched, err = store.Touch(ctx, "n1", 50*time.Millisecond)
+	require.NoError(t, err)
+	assert.True(t, touched)
+	require.Eventually(t, func() bool {
+		ok, err := store.IsAlive(ctx, "n1")
+		return err == nil && !ok
+	}, 2*time.Second, 20*time.Millisecond)
+
+	expired, err = store.ListExpired(ctx)
+	require.NoError(t, err)
+	require.Len(t, expired, 1)
+	assert.Equal(t, "n1", expired[0].ID)
+
+	claimed, err = store.MarkOffline(ctx, "n1")
+	require.NoError(t, err)
+	assert.True(t, claimed)
+	claimed, err = store.MarkOffline(ctx, "n1")
+	require.NoError(t, err)
+	assert.False(t, claimed)
+	got, err = store.Get(ctx, "n1")
+	require.NoError(t, err)
+	assert.False(t, got.Alived)
+	assert.True(t, got.ExpireAt.IsZero())
+
+	// Upsert 可恢复在线元信息；不覆盖 Touch 写入的过期时间，离线时清空过期时间
+	touched, err = store.Touch(ctx, "n1", time.Minute)
+	require.NoError(t, err)
+	assert.True(t, touched)
+	touchedNode, err := store.Get(ctx, "n1")
+	require.NoError(t, err)
+	touchedExpire := touchedNode.ExpireAt
+	n.Alived = true
+	n.ExpireAt = time.Now().UTC().Add(3 * time.Minute)
+	require.NoError(t, store.Upsert(ctx, n))
+	got, err = store.Get(ctx, "n1")
+	require.NoError(t, err)
+	assert.Equal(t, touchedExpire.Unix(), got.ExpireAt.Unix(), "Upsert 不应覆盖 Touch 写入的过期时间")
 
 	n.Alived = false
 	n.DownTime = now.Add(time.Minute)
@@ -447,17 +479,18 @@ func TestSQLNodeStore(t *testing.T) {
 	got, err = store.Get(ctx, "n1")
 	require.NoError(t, err)
 	assert.Equal(t, now.Add(time.Minute).Unix(), got.DownTime.Unix())
+	assert.True(t, got.ExpireAt.IsZero(), "离线节点应清空过期时间")
 
-	require.NoError(t, store.Upsert(ctx, &Node{ID: "n2", IP: "10.0.0.2"}))
+	require.NoError(t, store.Upsert(ctx, &cronsun.Node{ID: "n2", IP: "10.0.0.2"}))
 	nodes, err := store.List(ctx)
 	require.NoError(t, err)
 	require.Len(t, nodes, 2)
 	assert.Equal(t, "n1", nodes[0].ID)
 
 	require.NoError(t, store.Delete(ctx, "n1"))
-	assert.ErrorIs(t, store.Delete(ctx, "n1"), ErrNotFound)
+	assert.ErrorIs(t, store.Delete(ctx, "n1"), cronsun.ErrNotFound)
 	_, err = store.Get(ctx, "n1")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 }
 
 func TestSQLLocks(t *testing.T) {
@@ -596,13 +629,13 @@ func TestSQLJobStoreMoveSameGroupChecksVersion(t *testing.T) {
 	ctx := context.Background()
 	repo := s.Repository()
 
-	job := &Job{ID: "j1", Name: "n", Group: "g1", Command: "echo hi"}
+	job := &cronsun.Job{ID: "j1", Name: "n", Group: "g1", Command: "echo hi"}
 	require.NoError(t, repo.Jobs.Put(ctx, job))
 
 	updated := *job
 	updated.Name = "updated"
 	err := repo.Jobs.Move(ctx, &updated, "g1", job.Version+99)
-	assert.ErrorIs(t, err, ErrValueMayChanged)
+	assert.ErrorIs(t, err, cronsun.ErrValueMayChanged)
 
 	require.NoError(t, repo.Jobs.Move(ctx, &updated, "g1", job.Version))
 	got, err := repo.Jobs.Get(ctx, "g1", "j1")
@@ -631,7 +664,7 @@ func TestSQLSessionStoreTouch(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok)
 	_, err = store.Get(ctx, "/sess/a")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 }
 
 func TestSQLJobLatestLogUniquePerNodeJob(t *testing.T) {
@@ -667,13 +700,13 @@ func TestSQLJobLogStoreCleanupRemovesLatestAndOrphans(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 
 	// 已存在任务及其最新日志
-	require.NoError(t, repo.Jobs.Put(ctx, &Job{ID: "j1", Name: "j1", Group: "g1", Command: "true"}))
-	oldLog := &JobLog{
+	require.NoError(t, repo.Jobs.Put(ctx, &cronsun.Job{ID: "j1", Name: "j1", Group: "g1", Command: "true"}))
+	oldLog := &cronsun.JobLog{
 		JobID: "j1", JobGroup: "g1", Name: "j1", Node: "n1",
 		Hostname: "h1", IP: "10.0.0.1", Success: true,
 		BeginTime: now.Add(-48 * time.Hour), EndTime: now.Add(-48*time.Hour + time.Minute),
 	}
-	freshLog := &JobLog{
+	freshLog := &cronsun.JobLog{
 		JobID: "j1", JobGroup: "g1", Name: "j1", Node: "n1",
 		Hostname: "h1", IP: "10.0.0.1", Success: true,
 		BeginTime: now, EndTime: now.Add(time.Minute),
@@ -691,7 +724,7 @@ func TestSQLJobLogStoreCleanupRemovesLatestAndOrphans(t *testing.T) {
 
 	require.NoError(t, repo.JobLogs.Cleanup(ctx, now, 24*time.Hour))
 
-	latest, total, err := repo.JobLogs.ListLatest(ctx, JobLogFilter{}, LogListOptions{})
+	latest, total, err := repo.JobLogs.ListLatest(ctx, cronsun.JobLogFilter{}, cronsun.LogListOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 1, total)
 	require.Len(t, latest, 1)
@@ -700,7 +733,7 @@ func TestSQLJobLogStoreCleanupRemovesLatestAndOrphans(t *testing.T) {
 
 	// 删除任务时应同步清理其最新日志
 	require.NoError(t, repo.Jobs.Delete(ctx, "g1", "j1"))
-	_, total, err = repo.JobLogs.ListLatest(ctx, JobLogFilter{}, LogListOptions{})
+	_, total, err = repo.JobLogs.ListLatest(ctx, cronsun.JobLogFilter{}, cronsun.LogListOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, 0, total)
 }
@@ -714,55 +747,71 @@ func TestSQLInstructions(t *testing.T) {
 	latest, err := coord.LatestInstructionID(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), latest)
+	latestNotice, err := coord.LatestNoticeID(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), latestNotice)
 
 	require.NoError(t, coord.PutOnce(ctx, "g1", "j1", "n1"))
-	require.NoError(t, coord.PutCsctl(ctx, &CsctlCmd{Cmd: NodeCmdSync, Include: []string{"n1"}}))
-	require.NoError(t, coord.Notify(ctx, "n1", &Message{Subject: "subj", Body: "body", To: []string{"a@b.c"}}))
-	assert.ErrorIs(t, coord.PutCsctl(ctx, &CsctlCmd{}), ErrInvalidNodeCmd)
+	require.NoError(t, coord.PutCsctl(ctx, &cronsun.CsctlCmd{Cmd: cronsun.NodeCmdSync, Include: []string{"n1"}}))
+	require.NoError(t, coord.Notify(ctx, "n1", &cronsun.Message{Subject: "subj", Body: "body", To: []string{"a@b.c"}}))
+	assert.ErrorIs(t, coord.PutCsctl(ctx, &cronsun.CsctlCmd{}), cronsun.ErrInvalidNodeCmd)
 
+	// Notify 写入独立 notices 表，不污染控制指令游标
 	latest, err = coord.LatestInstructionID(ctx)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, latest, int64(3))
+	require.Equal(t, int64(2), latest)
 
 	list, err := coord.PollInstructions(ctx, 0, 200)
 	require.NoError(t, err)
-	require.Len(t, list, 3)
-	baseID := latest - 2
+	require.Len(t, list, 2)
+	baseID := latest - 1
 	assert.Equal(t, baseID, list[0].ID)
-	assert.Equal(t, InstructionOnce, list[0].Kind)
-	var once OnceEvent
+	assert.Equal(t, cronsun.InstructionOnce, list[0].Kind)
+	var once cronsun.OnceEvent
 	require.NoError(t, json.Unmarshal([]byte(list[0].Payload), &once))
-	assert.Equal(t, OnceEvent{Group: "g1", JobID: "j1", NodeID: "n1"}, once)
+	assert.Equal(t, cronsun.OnceEvent{Group: "g1", JobID: "j1", NodeID: "n1"}, once)
 
-	assert.Equal(t, InstructionCsctl, list[1].Kind)
-	var cmd CsctlCmd
+	assert.Equal(t, cronsun.InstructionCsctl, list[1].Kind)
+	var cmd cronsun.CsctlCmd
 	require.NoError(t, json.Unmarshal([]byte(list[1].Payload), &cmd))
-	assert.Equal(t, NodeCmdSync, cmd.Cmd)
+	assert.Equal(t, cronsun.NodeCmdSync, cmd.Cmd)
 	assert.Equal(t, []string{"n1"}, cmd.Include)
 
-	assert.Equal(t, InstructionNotice, list[2].Kind)
-	var msg Message
-	require.NoError(t, json.Unmarshal([]byte(list[2].Payload), &msg))
-	assert.Equal(t, "subj", msg.Subject)
-	assert.Equal(t, "body", msg.Body)
-
 	// 按游标增量获取
-	rest, err := coord.PollInstructions(ctx, baseID+1, 200)
+	rest, err := coord.PollInstructions(ctx, baseID, 200)
 	require.NoError(t, err)
 	require.Len(t, rest, 1)
-	assert.Equal(t, baseID+2, rest[0].ID)
+	assert.Equal(t, baseID+1, rest[0].ID)
 
-	// 历史指令清理
-	_, err = s.Client().Instruction.Create().
-		SetKind(InstructionNotice).
-		SetPayload("{}").
-		SetCreatedAt(time.Now().Add(-48 * time.Hour)).
-		Save(ctx)
+	// 通知独立游标与内容
+	noticeLatest, err := coord.LatestNoticeID(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), noticeLatest)
+	notices, err := coord.PollNotices(ctx, 0, 200)
+	require.NoError(t, err)
+	require.Len(t, notices, 1)
+	assert.Equal(t, noticeLatest, notices[0].ID)
+	var msg cronsun.Message
+	require.NoError(t, json.Unmarshal([]byte(notices[0].Payload), &msg))
+	assert.Equal(t, "subj", msg.Subject)
+	assert.Equal(t, "body", msg.Body)
+	restNotices, err := coord.PollNotices(ctx, noticeLatest, 200)
+	require.NoError(t, err)
+	assert.Empty(t, restNotices)
+
+	// 历史指令与通知清理
+	old := time.Now().Add(-48 * time.Hour)
+	_, err = s.Client().Instruction.Create().SetKind(cronsun.InstructionOnce).SetPayload("{}").SetCreatedAt(old).Save(ctx)
+	require.NoError(t, err)
+	_, err = s.Client().Notice.Create().SetPayload("{}").SetCreatedAt(old).Save(ctx)
 	require.NoError(t, err)
 	require.NoError(t, s.CleanupInstructions(ctx, time.Now().Add(-24*time.Hour)))
 	n, err := s.Client().Instruction.Query().Count(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 3, n)
+	assert.Equal(t, 2, n)
+	nn, err := s.Client().Notice.Query().Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, nn)
 }
 
 func TestSQLProcsAndRefresh(t *testing.T) {
@@ -774,9 +823,9 @@ func TestSQLProcsAndRefresh(t *testing.T) {
 	t.Cleanup(func() { conf.Get().ProcTTL = oldTTL })
 
 	start := time.Now().Truncate(time.Millisecond)
-	p1 := &Process{ID: "101", JobID: "j1", Group: "g1", NodeID: "n1"}
+	p1 := &cronsun.Process{ID: "101", JobID: "j1", Group: "g1", NodeID: "n1"}
 	p1.Time = start
-	p2 := &Process{ID: "102", JobID: "j1", Group: "g1", NodeID: "n2"}
+	p2 := &cronsun.Process{ID: "102", JobID: "j1", Group: "g1", NodeID: "n2"}
 	p2.Time = start
 	require.NoError(t, coord.PutProc(ctx, p1))
 	require.NoError(t, coord.PutProc(ctx, p2))
@@ -823,7 +872,7 @@ func TestSQLProcsAndRefresh(t *testing.T) {
 	require.True(t, ok)
 	sqlCoord.expireAll(ctx)
 	_, err = coord.GetProc(ctx, p1)
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 
 	require.NoError(t, coord.DeleteProc(ctx, p2))
 	procs, err = coord.ListProcs(ctx, "")
@@ -860,14 +909,14 @@ func TestSQLJobStoreMoveCrossGroup(t *testing.T) {
 	ctx := context.Background()
 	repo := s.Repository()
 
-	rule := []*JobRule{{ID: "r1", Timer: "0 0 * * *"}}
-	job := &Job{ID: "j1", Name: "v1", Group: "g1", Command: "echo 1", Rules: rule}
+	rule := []*cronsun.JobRule{{ID: "r1", Timer: "0 0 * * *"}}
+	job := &cronsun.Job{ID: "j1", Name: "v1", Group: "g1", Command: "echo 1", Rules: rule}
 	require.NoError(t, repo.Jobs.Put(ctx, job))
 	v1 := job.Version
 
 	// 原分组不存在返回 ErrNotFound
-	err := repo.Jobs.Move(ctx, &Job{ID: "missing", Name: "m", Group: "g2", Command: "true", Rules: rule}, "g1", 1)
-	assert.ErrorIs(t, err, ErrNotFound)
+	err := repo.Jobs.Move(ctx, &cronsun.Job{ID: "missing", Name: "m", Group: "g2", Command: "true", Rules: rule}, "g1", 1)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 
 	// 更新一次让版本递增，确保迁移后版本继续递增而非重置
 	job.Name = "v2"
@@ -880,7 +929,7 @@ func TestSQLJobStoreMoveCrossGroup(t *testing.T) {
 	mismatch.Name = "v3"
 	mismatch.Group = "g2"
 	err = repo.Jobs.Move(ctx, &mismatch, "g1", v2+99)
-	assert.ErrorIs(t, err, ErrValueMayChanged)
+	assert.ErrorIs(t, err, cronsun.ErrValueMayChanged)
 	orig, err := repo.Jobs.Get(ctx, "g1", "j1")
 	require.NoError(t, err)
 	assert.Equal(t, "v2", orig.Name)
@@ -888,7 +937,7 @@ func TestSQLJobStoreMoveCrossGroup(t *testing.T) {
 
 	// 先写入旧分组的最新日志，迁移成功后应被清理
 	now := time.Now().UTC()
-	require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+	require.NoError(t, repo.JobLogs.Create(ctx, &cronsun.JobLog{
 		JobID: "j1", JobGroup: "g1", Name: "v2", Node: "n1", Hostname: "h1", IP: "10.0.0.1",
 		Command: "echo 1", Output: "ok", Success: true,
 		BeginTime: now, EndTime: now.Add(time.Millisecond),
@@ -901,21 +950,21 @@ func TestSQLJobStoreMoveCrossGroup(t *testing.T) {
 	assert.Equal(t, v2+1, moved.Version)
 
 	_, err = repo.Jobs.Get(ctx, "g1", "j1")
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 	got, err := repo.Jobs.Get(ctx, "g2", "j1")
 	require.NoError(t, err)
 	assert.Equal(t, "v3", got.Name)
 	assert.Equal(t, v2+1, got.Version)
-	latest, err := repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "j1"}})
+	latest, err := repo.JobLogs.LatestByJobs(ctx, []cronsun.JobRef{{Group: "g1", ID: "j1"}})
 	require.NoError(t, err)
 	assert.Empty(t, latest)
 
 	// 目标分组已存在相同 job.ID 时事务回滚，原任务和最新日志完好
-	seed1 := &Job{ID: "j2", Name: "g1-job", Group: "g1", Command: "echo g1", Rules: rule}
-	seed2 := &Job{ID: "j2", Name: "g2-job", Group: "g2", Command: "echo g2", Rules: rule}
+	seed1 := &cronsun.Job{ID: "j2", Name: "g1-job", Group: "g1", Command: "echo g1", Rules: rule}
+	seed2 := &cronsun.Job{ID: "j2", Name: "g2-job", Group: "g2", Command: "echo g2", Rules: rule}
 	require.NoError(t, repo.Jobs.Put(ctx, seed1))
 	require.NoError(t, repo.Jobs.Put(ctx, seed2))
-	require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+	require.NoError(t, repo.JobLogs.Create(ctx, &cronsun.JobLog{
 		JobID: "j2", JobGroup: "g1", Name: "g1-job", Node: "n1", Hostname: "h1", IP: "10.0.0.1",
 		Command: "echo g1", Output: "ok", Success: true,
 		BeginTime: now, EndTime: now.Add(time.Millisecond),
@@ -932,7 +981,7 @@ func TestSQLJobStoreMoveCrossGroup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "g1-job", stillG1.Name)
 	assert.Equal(t, seed1.Version, stillG1.Version)
-	latest, err = repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "j2"}})
+	latest, err = repo.JobLogs.LatestByJobs(ctx, []cronsun.JobRef{{Group: "g1", ID: "j2"}})
 	require.NoError(t, err)
 	assert.NotEmpty(t, latest)
 
@@ -949,24 +998,24 @@ func TestSQLJobLogLatestByJobsDistinctGroups(t *testing.T) {
 	now := time.Now().UTC()
 
 	for _, group := range []string{"g1", "g2"} {
-		require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+		require.NoError(t, repo.JobLogs.Create(ctx, &cronsun.JobLog{
 			JobID: "dup", JobGroup: group, Name: group, Node: "n1", Hostname: "h1", IP: "10.0.0.1",
 			Command: "echo " + group, Output: group, Success: true,
 			BeginTime: now, EndTime: now.Add(time.Millisecond),
 		}))
 	}
 
-	m, err := repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "dup"}, {Group: "g2", ID: "dup"}})
+	m, err := repo.JobLogs.LatestByJobs(ctx, []cronsun.JobRef{{Group: "g1", ID: "dup"}, {Group: "g2", ID: "dup"}})
 	require.NoError(t, err)
 	require.Len(t, m, 2)
-	assert.Equal(t, "g1", m[JobRef{Group: "g1", ID: "dup"}.Key()].JobGroup)
-	assert.Equal(t, "g2", m[JobRef{Group: "g2", ID: "dup"}.Key()].JobGroup)
+	assert.Equal(t, "g1", m[cronsun.JobRef{Group: "g1", ID: "dup"}.Key()].JobGroup)
+	assert.Equal(t, "g2", m[cronsun.JobRef{Group: "g2", ID: "dup"}.Key()].JobGroup)
 
 	// 仅查询其中一个分组时不应返回另一分组的记录
-	m, err = repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "dup"}})
+	m, err = repo.JobLogs.LatestByJobs(ctx, []cronsun.JobRef{{Group: "g1", ID: "dup"}})
 	require.NoError(t, err)
 	require.Len(t, m, 1)
-	assert.Contains(t, m, JobRef{Group: "g1", ID: "dup"}.Key())
+	assert.Contains(t, m, cronsun.JobRef{Group: "g1", ID: "dup"}.Key())
 }
 
 func TestSQLInstructionsConcurrentWritesKeepCursorOrder(t *testing.T) {
@@ -1023,10 +1072,10 @@ func TestSQLInstructionsConcurrentWritesKeepCursorOrder(t *testing.T) {
 				t.Fatalf("instruction id %d <= cursor %d", ins.ID, cursor)
 			}
 			cursor = ins.ID
-			if ins.Kind != InstructionOnce {
+			if ins.Kind != cronsun.InstructionOnce {
 				continue
 			}
-			var ev OnceEvent
+			var ev cronsun.OnceEvent
 			require.NoError(t, json.Unmarshal([]byte(ins.Payload), &ev))
 			got[ev.Group+"/"+ev.JobID]++
 		}
@@ -1061,7 +1110,7 @@ func TestSQLRefreshProcsZeroTTLAndLazyExpire(t *testing.T) {
 
 	conf.Get().ProcTTL = 60
 	start := time.Now().UTC()
-	p := &Process{ID: "100", JobID: "j1", Group: "g1", NodeID: "n1"}
+	p := &cronsun.Process{ID: "100", JobID: "j1", Group: "g1", NodeID: "n1"}
 	p.Time = start
 	require.NoError(t, coord.PutProc(ctx, p))
 
@@ -1072,14 +1121,14 @@ func TestSQLRefreshProcsZeroTTLAndLazyExpire(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 	_, err = coord.GetProc(ctx, p)
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 	cnt, err := s.Client().Proc.Query().Where(proc.ProcIDEQ("100")).Count(ctx)
 	require.NoError(t, err)
 	assert.Zero(t, cnt)
 
 	// ProcTTL <= 0 时刷新应把 expire_at 置为 NULL（不过期）
 	conf.Get().ProcTTL = 0
-	p2 := &Process{ID: "101", JobID: "j2", Group: "g1", NodeID: "n1"}
+	p2 := &cronsun.Process{ID: "101", JobID: "j2", Group: "g1", NodeID: "n1"}
 	p2.Time = start
 	require.NoError(t, coord.PutProc(ctx, p2))
 	require.NoError(t, coord.RefreshProcs(ctx, "n1"))
@@ -1101,15 +1150,15 @@ func TestSQLCleanupBatchedDeletes(t *testing.T) {
 	repo := s.Repository()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
-	require.NoError(t, repo.Jobs.Put(ctx, &Job{ID: "j1", Name: "j1", Group: "g1", Command: "true"}))
+	require.NoError(t, repo.Jobs.Put(ctx, &cronsun.Job{ID: "j1", Name: "j1", Group: "g1", Command: "true"}))
 	for i := range 5 {
-		require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+		require.NoError(t, repo.JobLogs.Create(ctx, &cronsun.JobLog{
 			JobID: "j1", JobGroup: "g1", Name: "j1", Node: fmt.Sprintf("n%d", i),
 			Hostname: "h", IP: "10.0.0.1", Command: "true", Success: true,
 			BeginTime: now.Add(-48 * time.Hour), EndTime: now.Add(-48*time.Hour + time.Minute),
 		}))
 	}
-	fresh := &JobLog{
+	fresh := &cronsun.JobLog{
 		JobID: "j1", JobGroup: "g1", Name: "j1", Node: "fresh",
 		Hostname: "h", IP: "10.0.0.1", Command: "true", Success: true,
 		BeginTime: now, EndTime: now.Add(time.Minute),
@@ -1140,12 +1189,12 @@ func TestSQLCleanupBatchedDeletes(t *testing.T) {
 	before := now.Add(-24 * time.Hour)
 	for range 5 {
 		_, err := s.Client().Instruction.Create().
-			SetKind(InstructionNotice).SetPayload("{}").SetCreatedAt(now.Add(-48 * time.Hour)).
+			SetKind(cronsun.InstructionOnce).SetPayload("{}").SetCreatedAt(now.Add(-48 * time.Hour)).
 			Save(ctx)
 		require.NoError(t, err)
 	}
 	_, err = s.Client().Instruction.Create().
-		SetKind(InstructionNotice).SetPayload("{}").SetCreatedAt(now).
+		SetKind(cronsun.InstructionOnce).SetPayload("{}").SetCreatedAt(now).
 		Save(ctx)
 	require.NoError(t, err)
 	require.NoError(t, s.CleanupInstructions(ctx, before))
@@ -1191,7 +1240,7 @@ func TestSQLJobLogStoreCreateClearsCleanupAndRejectsDuplicateID(t *testing.T) {
 	repo := s.Repository()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
-	first := &JobLog{
+	first := &cronsun.JobLog{
 		ID: "fixed-log-id", JobID: "j1", JobGroup: "g1", Name: "j1", Node: "n1",
 		Hostname: "h1", IP: "10.0.0.1", Command: "true", Output: "first", Success: true,
 		BeginTime: now, EndTime: now.Add(time.Second), Cleanup: now.Add(time.Hour),
@@ -1211,7 +1260,7 @@ func TestSQLJobLogStoreCreateClearsCleanupAndRejectsDuplicateID(t *testing.T) {
 	assert.Equal(t, first.ID, latestRow.RefLogID)
 
 	// 后续日志 Cleanup 为空时，应清空 latest 表中的 cleanup 字段
-	second := &JobLog{
+	second := &cronsun.JobLog{
 		JobID: "j1", JobGroup: "g1", Name: "j1", Node: "n1",
 		Hostname: "h1", IP: "10.0.0.1", Command: "true", Output: "second", Success: true,
 		BeginTime: now.Add(time.Minute), EndTime: now.Add(time.Minute + time.Second),
@@ -1237,10 +1286,10 @@ func TestSQLAccountStoreConcurrentCreateSameEmail(t *testing.T) {
 	for range n {
 		wg.Go(func() {
 			<-start
-			err := store.Create(ctx, &Account{
-				Role:   Developer,
+			err := store.Create(ctx, &cronsun.Account{
+				Role:   cronsun.Developer,
 				Email:  "same@example.com",
-				Status: UserActived,
+				Status: cronsun.UserActived,
 				Salt:   "salt",
 			})
 			if err == nil {
@@ -1256,7 +1305,7 @@ func TestSQLAccountStoreConcurrentCreateSameEmail(t *testing.T) {
 
 	assert.Equal(t, int32(1), success.Load())
 	assert.Equal(t, int32(n-1), failed.Load())
-	list, err := store.List(ctx, AccountQuery{})
+	list, err := store.List(ctx, cronsun.AccountQuery{})
 	require.NoError(t, err)
 	require.Len(t, list, 1)
 	assert.Equal(t, "same@example.com", list[0].Email)

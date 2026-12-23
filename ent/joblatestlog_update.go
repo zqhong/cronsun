@@ -154,46 +154,6 @@ func (_u *JobLatestLogUpdate) SetNillableIP(v *string) *JobLatestLogUpdate {
 	return _u
 }
 
-// SetCommand sets the "command" field.
-func (_u *JobLatestLogUpdate) SetCommand(v string) *JobLatestLogUpdate {
-	_u.mutation.SetCommand(v)
-	return _u
-}
-
-// SetNillableCommand sets the "command" field if the given value is not nil.
-func (_u *JobLatestLogUpdate) SetNillableCommand(v *string) *JobLatestLogUpdate {
-	if v != nil {
-		_u.SetCommand(*v)
-	}
-	return _u
-}
-
-// ClearCommand clears the value of the "command" field.
-func (_u *JobLatestLogUpdate) ClearCommand() *JobLatestLogUpdate {
-	_u.mutation.ClearCommand()
-	return _u
-}
-
-// SetOutput sets the "output" field.
-func (_u *JobLatestLogUpdate) SetOutput(v string) *JobLatestLogUpdate {
-	_u.mutation.SetOutput(v)
-	return _u
-}
-
-// SetNillableOutput sets the "output" field if the given value is not nil.
-func (_u *JobLatestLogUpdate) SetNillableOutput(v *string) *JobLatestLogUpdate {
-	if v != nil {
-		_u.SetOutput(*v)
-	}
-	return _u
-}
-
-// ClearOutput clears the value of the "output" field.
-func (_u *JobLatestLogUpdate) ClearOutput() *JobLatestLogUpdate {
-	_u.mutation.ClearOutput()
-	return _u
-}
-
 // SetSuccess sets the "success" field.
 func (_u *JobLatestLogUpdate) SetSuccess(v bool) *JobLatestLogUpdate {
 	_u.mutation.SetSuccess(v)
@@ -367,18 +327,6 @@ func (_u *JobLatestLogUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if value, ok := _u.mutation.IP(); ok {
 		_spec.SetField(joblatestlog.FieldIP, field.TypeString, value)
 	}
-	if value, ok := _u.mutation.Command(); ok {
-		_spec.SetField(joblatestlog.FieldCommand, field.TypeString, value)
-	}
-	if _u.mutation.CommandCleared() {
-		_spec.ClearField(joblatestlog.FieldCommand, field.TypeString)
-	}
-	if value, ok := _u.mutation.Output(); ok {
-		_spec.SetField(joblatestlog.FieldOutput, field.TypeString, value)
-	}
-	if _u.mutation.OutputCleared() {
-		_spec.ClearField(joblatestlog.FieldOutput, field.TypeString)
-	}
 	if value, ok := _u.mutation.Success(); ok {
 		_spec.SetField(joblatestlog.FieldSuccess, field.TypeBool, value)
 	}
@@ -537,46 +485,6 @@ func (_u *JobLatestLogUpdateOne) SetNillableIP(v *string) *JobLatestLogUpdateOne
 	if v != nil {
 		_u.SetIP(*v)
 	}
-	return _u
-}
-
-// SetCommand sets the "command" field.
-func (_u *JobLatestLogUpdateOne) SetCommand(v string) *JobLatestLogUpdateOne {
-	_u.mutation.SetCommand(v)
-	return _u
-}
-
-// SetNillableCommand sets the "command" field if the given value is not nil.
-func (_u *JobLatestLogUpdateOne) SetNillableCommand(v *string) *JobLatestLogUpdateOne {
-	if v != nil {
-		_u.SetCommand(*v)
-	}
-	return _u
-}
-
-// ClearCommand clears the value of the "command" field.
-func (_u *JobLatestLogUpdateOne) ClearCommand() *JobLatestLogUpdateOne {
-	_u.mutation.ClearCommand()
-	return _u
-}
-
-// SetOutput sets the "output" field.
-func (_u *JobLatestLogUpdateOne) SetOutput(v string) *JobLatestLogUpdateOne {
-	_u.mutation.SetOutput(v)
-	return _u
-}
-
-// SetNillableOutput sets the "output" field if the given value is not nil.
-func (_u *JobLatestLogUpdateOne) SetNillableOutput(v *string) *JobLatestLogUpdateOne {
-	if v != nil {
-		_u.SetOutput(*v)
-	}
-	return _u
-}
-
-// ClearOutput clears the value of the "output" field.
-func (_u *JobLatestLogUpdateOne) ClearOutput() *JobLatestLogUpdateOne {
-	_u.mutation.ClearOutput()
 	return _u
 }
 
@@ -782,18 +690,6 @@ func (_u *JobLatestLogUpdateOne) sqlSave(ctx context.Context) (_node *JobLatestL
 	}
 	if value, ok := _u.mutation.IP(); ok {
 		_spec.SetField(joblatestlog.FieldIP, field.TypeString, value)
-	}
-	if value, ok := _u.mutation.Command(); ok {
-		_spec.SetField(joblatestlog.FieldCommand, field.TypeString, value)
-	}
-	if _u.mutation.CommandCleared() {
-		_spec.ClearField(joblatestlog.FieldCommand, field.TypeString)
-	}
-	if value, ok := _u.mutation.Output(); ok {
-		_spec.SetField(joblatestlog.FieldOutput, field.TypeString, value)
-	}
-	if _u.mutation.OutputCleared() {
-		_spec.ClearField(joblatestlog.FieldOutput, field.TypeString)
 	}
 	if value, ok := _u.mutation.Success(); ok {
 		_spec.SetField(joblatestlog.FieldSuccess, field.TypeBool, value)

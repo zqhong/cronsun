@@ -41,19 +41,19 @@ func (n *captureNoticer) Send(msg *Message) {
 type noticeTestCoordinator struct {
 	Coordinator
 
-	mu           sync.Mutex
-	latest       int64
-	instructions []Instruction
-	pollErrors   []error
+	mu         sync.Mutex
+	latest     int64
+	notices    []Notice
+	pollErrors []error
 }
 
-func (c *noticeTestCoordinator) LatestInstructionID(ctx context.Context) (int64, error) {
+func (c *noticeTestCoordinator) LatestNoticeID(ctx context.Context) (int64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.latest, nil
 }
 
-func (c *noticeTestCoordinator) PollInstructions(ctx context.Context, afterID int64, limit int) ([]Instruction, error) {
+func (c *noticeTestCoordinator) PollNotices(ctx context.Context, afterID int64, limit int) ([]Notice, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.pollErrors) > 0 {
@@ -61,8 +61,8 @@ func (c *noticeTestCoordinator) PollInstructions(ctx context.Context, afterID in
 		c.pollErrors = c.pollErrors[1:]
 		return nil, err
 	}
-	out := make([]Instruction, 0, len(c.instructions))
-	for _, ins := range c.instructions {
+	out := make([]Notice, 0, len(c.notices))
+	for _, ins := range c.notices {
 		if ins.ID > afterID {
 			out = append(out, ins)
 		}
@@ -96,12 +96,11 @@ func installNoticeTestGlobals(t *testing.T, coord Coordinator, repo *Repository)
 func TestConsumeNoticesFiltersAndAppendsGlobalRecipients(t *testing.T) {
 	coord := &noticeTestCoordinator{
 		latest: 5,
-		instructions: []Instruction{
-			{ID: 3, Kind: InstructionNotice, Payload: `{"Subject":"old","Body":"old"}`},
-			{ID: 6, Kind: InstructionNotice, Payload: `{"Subject":"s1","Body":"b1","To":["u1@example.com"]}`},
-			{ID: 7, Kind: InstructionCsctl, Payload: `{"Cmd":1}`},
-			{ID: 8, Kind: InstructionNotice, Payload: `{bad json`},
-			{ID: 9, Kind: InstructionNotice, Payload: `{"Subject":"s2","Body":"b2","To":["u2@example.com"]}`},
+		notices: []Notice{
+			{ID: 3, Payload: `{"Subject":"old","Body":"old"}`},
+			{ID: 6, Payload: `{"Subject":"s1","Body":"b1","To":["u1@example.com"]}`},
+			{ID: 8, Payload: `{bad json`},
+			{ID: 9, Payload: `{"Subject":"s2","Body":"b2","To":["u2@example.com"]}`},
 		},
 		pollErrors: []error{errors.New("temporary poll error")},
 	}
@@ -161,7 +160,7 @@ func (s *noticeTestNodeStore) List(ctx context.Context) ([]*Node, error) {
 	return out, nil
 }
 
-func (s *noticeTestNodeStore) MarkOffline(ctx context.Context, id string, now time.Time) (bool, error) {
+func (s *noticeTestNodeStore) MarkOffline(ctx context.Context, id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.markCalls++
@@ -173,6 +172,21 @@ func (s *noticeTestNodeStore) MarkOffline(ctx context.Context, id string, now ti
 		s.markResult = s.markResult[1:]
 	}
 	return res, nil
+}
+
+func (s *noticeTestNodeStore) ListExpired(ctx context.Context) ([]*Node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	out := make([]*Node, 0, len(s.nodes))
+	for _, n := range s.nodes {
+		if !n.Alived || n.ExpireAt.IsZero() || n.ExpireAt.After(now) {
+			continue
+		}
+		cp := *n
+		out = append(out, &cp)
+	}
+	return out, nil
 }
 
 func TestMonitorNodesAlertsOncePerOfflineNode(t *testing.T) {

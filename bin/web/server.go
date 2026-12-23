@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/event"
 	"github.com/shunfei/cronsun/log"
+	"github.com/shunfei/cronsun/nodeapi"
+	"github.com/shunfei/cronsun/storage/sqlstore"
 	"github.com/shunfei/cronsun/web"
 )
 
@@ -39,12 +42,12 @@ func main() {
 	}
 	log.SetLogger(logger.Sugar())
 
-	if err = cronsun.Init(*confFile, true); err != nil {
+	if err = sqlstore.Init(*confFile, true); err != nil {
 		log.Errorf("%s", err.Error())
 		os.Exit(1)
 	}
 	web.EnsureJobLogIndex()
-	cronsun.StartSweeper()
+	sqlstore.StartSweeper()
 	cfg := conf.Get()
 
 	l, err := net.Listen(checkNetworkProtocol(*network), cfg.Web.BindAddr)
@@ -57,6 +60,34 @@ func main() {
 	if err != nil {
 		log.Errorf("%s", err.Error())
 		os.Exit(1)
+	}
+
+	var nodeAPIServer *http.Server
+	if cfg.NodeAPI != nil && strings.TrimSpace(cfg.NodeAPI.BindAddr) != "" {
+		if strings.TrimSpace(cfg.NodeAPI.Token) == "" {
+			log.Errorf("NodeAPI.Token is required when NodeAPI.BindAddr is set")
+			os.Exit(1)
+		}
+		l, listenErr := net.Listen(checkNetworkProtocol(*network), cfg.NodeAPI.BindAddr)
+		if listenErr != nil {
+			log.Errorf("node api listen err: %s", listenErr.Error())
+			os.Exit(1)
+		}
+		broker := nodeapi.NewBroker()
+		nodeAPIServer = &http.Server{
+			Handler:           nodeapi.NewHandlerWithBroker(cfg.NodeAPI.Token, cronsun.DefaultRepository(), cronsun.DefaultCoordinator(), broker),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		// 控制面写入路径触发事件钩子，把配置变更/指令可用/强杀事件推送给在线节点。
+		cronsun.SetConfigChangedHook(broker.PublishConfigChanged)
+		cronsun.SetInstructionsHook(broker.PublishInstructions)
+		cronsun.SetProcKilledHook(broker.PublishKill)
+		go func() {
+			if serveErr := nodeAPIServer.Serve(l); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+				log.Errorf("node api serve err: %s", serveErr.Error())
+			}
+		}()
+		log.Infof("cronsun node api started on %s", cfg.NodeAPI.BindAddr)
 	}
 
 	var stopNoticer func()
@@ -114,6 +145,14 @@ func main() {
 		if err := httpServer.Shutdown(ctx); err != nil {
 			log.Warnf("http server shutdown err: %s", err.Error())
 		}
+		if nodeAPIServer != nil {
+			// SSE 长连接会阻塞 Shutdown 等待，这里缩短等待并在超时后强制关闭连接。
+			apiCtx, apiCancel := context.WithTimeout(context.Background(), time.Second)
+			if err := nodeAPIServer.Shutdown(apiCtx); err != nil {
+				_ = nodeAPIServer.Close()
+			}
+			apiCancel()
+		}
 		select {
 		case <-serveDone:
 		case <-ctx.Done():
@@ -126,7 +165,7 @@ func main() {
 		}
 	}
 	closeSQL := func(any) {
-		if err := cronsun.CloseSQL(); err != nil {
+		if err := sqlstore.Close(); err != nil {
 			log.Warnf("close sql err: %s", err.Error())
 		}
 	}

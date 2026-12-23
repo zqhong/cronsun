@@ -291,3 +291,36 @@ func TestConfWatchStopsAfterExit(t *testing.T) {
 	time.Sleep(120 * time.Millisecond)
 	assert.Equal(t, int64(10), Get().TTL, "Exit 后 watcher 应停止，不再热加载")
 }
+
+func TestConfAllowsNodeConfigWithoutSQL(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "base.json")
+	data := `{
+		"Server": {"Addr": "http://127.0.0.1:9090", "Token": "node-token"},
+		"Ttl": 10
+	}`
+	require.NoError(t, os.WriteFile(file, []byte(data), 0o600))
+
+	c := new(Conf)
+	require.NoError(t, c.parse(file))
+	assert.Nil(t, c.SQL)
+	require.NotNil(t, c.Server)
+	assert.Equal(t, "http://127.0.0.1:9090", c.Server.Addr)
+	assert.Equal(t, "node-token", c.Server.Token)
+}
+
+func TestConfParsesNodeAPIConfig(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "base.json")
+	data := `{
+		"Sql": {"Driver": "sqlite3", "DSN": "test.db"},
+		"NodeAPI": {"BindAddr": "127.0.0.1:9090", "Token": "api-token"}
+	}`
+	require.NoError(t, os.WriteFile(file, []byte(data), 0o600))
+
+	c := new(Conf)
+	require.NoError(t, c.parse(file))
+	require.NotNil(t, c.NodeAPI)
+	assert.Equal(t, "127.0.0.1:9090", c.NodeAPI.BindAddr)
+	assert.Equal(t, "api-token", c.NodeAPI.Token)
+}

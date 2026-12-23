@@ -13,6 +13,7 @@ import (
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/shunfei/cronsun/ent/account"
+	"github.com/shunfei/cronsun/ent/configrevision"
 	"github.com/shunfei/cronsun/ent/instruction"
 	"github.com/shunfei/cronsun/ent/job"
 	"github.com/shunfei/cronsun/ent/joblatestlog"
@@ -20,6 +21,7 @@ import (
 	"github.com/shunfei/cronsun/ent/joblog"
 	"github.com/shunfei/cronsun/ent/node"
 	"github.com/shunfei/cronsun/ent/nodegroup"
+	"github.com/shunfei/cronsun/ent/notice"
 	"github.com/shunfei/cronsun/ent/proc"
 	"github.com/shunfei/cronsun/ent/session"
 	"github.com/shunfei/cronsun/ent/stat"
@@ -83,17 +85,19 @@ var (
 func checkColumn(t, c string) error {
 	initCheck.Do(func() {
 		columnCheck = sql.NewColumnCheck(map[string]func(string) bool{
-			account.Table:      account.ValidColumn,
-			instruction.Table:  instruction.ValidColumn,
-			job.Table:          job.ValidColumn,
-			joblatestlog.Table: joblatestlog.ValidColumn,
-			joblock.Table:      joblock.ValidColumn,
-			joblog.Table:       joblog.ValidColumn,
-			node.Table:         node.ValidColumn,
-			nodegroup.Table:    nodegroup.ValidColumn,
-			proc.Table:         proc.ValidColumn,
-			session.Table:      session.ValidColumn,
-			stat.Table:         stat.ValidColumn,
+			account.Table:        account.ValidColumn,
+			configrevision.Table: configrevision.ValidColumn,
+			instruction.Table:    instruction.ValidColumn,
+			job.Table:            job.ValidColumn,
+			joblatestlog.Table:   joblatestlog.ValidColumn,
+			joblock.Table:        joblock.ValidColumn,
+			joblog.Table:         joblog.ValidColumn,
+			node.Table:           node.ValidColumn,
+			nodegroup.Table:      nodegroup.ValidColumn,
+			notice.Table:         notice.ValidColumn,
+			proc.Table:           proc.ValidColumn,
+			session.Table:        session.ValidColumn,
+			stat.Table:           stat.ValidColumn,
 		})
 	})
 	return columnCheck(t, c)

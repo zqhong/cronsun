@@ -1,4 +1,4 @@
-package cronsun
+package sqlstore
 
 import (
 	"context"
@@ -14,18 +14,27 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shunfei/cronsun"
+
 	entsql "entgo.io/ent/dialect/sql"
 
-	mysql "github.com/go-sql-driver/mysql" // 注册 mysql 数据库驱动并识别其错误码。
-	"github.com/lib/pq"                    // 注册 postgres 数据库驱动并识别其错误码。
-	_ "github.com/mattn/go-sqlite3"        // 注册 sqlite3 数据库驱动。
+	mysql "github.com/go-sql-driver/mysql"
+	"github.com/lib/pq"
+
+	// 注册 mysql 数据库驱动并识别其错误码。
+	// 注册 postgres 数据库驱动并识别其错误码。
+	_ "github.com/mattn/go-sqlite3"
 
 	"github.com/shunfei/cronsun/conf"
 	"github.com/shunfei/cronsun/ent"
 	"github.com/shunfei/cronsun/ent/instruction"
 	"github.com/shunfei/cronsun/ent/joblock"
+	"github.com/shunfei/cronsun/ent/migrate"
+	"github.com/shunfei/cronsun/ent/notice"
 	"github.com/shunfei/cronsun/log"
 )
+
+// 注册 sqlite3 数据库驱动。
 
 const (
 	dialectSQLite3  = "sqlite3"
@@ -33,8 +42,9 @@ const (
 	dialectPostgres = "postgres"
 
 	// 内部串行化锁：MySQL/PostgreSQL 的自增 ID 在事务提交前分配，
-	// 写 instructions 的事务必须先更新对应行以串行化提交顺序，避免轮询游标跳过未提交指令。
+	// 写指令/通知的事务必须先更新对应行以串行化提交顺序，避免轮询游标跳过未提交记录。
 	sqlSerializeInstructions = "__cronsun_internal_instructions"
+	sqlSerializeNotices      = "__cronsun_internal_notices"
 
 	// sweeperInterval 与指令清理周期，仅由 web 进程启动。
 	sweeperInterval            = 2 * time.Second
@@ -45,7 +55,7 @@ const (
 // SQLStorage 聚合 SQL 后端的所有仓储与协调器实现。
 type SQLStorage struct {
 	backend *sqlBackend
-	repo    *Repository
+	repo    *cronsun.Repository
 	coord   *sqlCoordinator
 	db      *sql.DB
 	client  *ent.Client
@@ -62,8 +72,20 @@ type sqlBackend struct {
 	dialect string
 }
 
+// SQLOpenOptions 控制 SQL 存储打开时的行为。
+type SQLOpenOptions struct {
+	// Migrate 为 true 时执行 ent schema 迁移（含删列）并初始化内部元数据行。
+	// 仅 web 与本地管理命令（csctl）需要开启；node 进程应关闭以支持最小权限账号。
+	Migrate bool
+}
+
 // OpenSQL 打开 SQL 数据库、执行 ent 迁移并返回 SQL 存储实现。
 func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
+	return OpenSQLWithOptions(cfg, SQLOpenOptions{Migrate: true})
+}
+
+// OpenSQLWithOptions 按指定选项打开 SQL 数据库并返回 SQL 存储实现。
+func OpenSQLWithOptions(cfg *conf.SQLConfig, opts SQLOpenOptions) (*SQLStorage, error) {
 	driver, dsn, err := cfg.Normalize()
 	if err != nil {
 		return nil, err
@@ -92,10 +114,12 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 
 	drv := entsql.OpenDB(driver, db)
 	client := ent.NewClient(ent.Driver(drv))
-	if err := client.Schema.Create(ctx); err != nil {
-		_ = client.Close()
-		_ = db.Close()
-		return nil, err
+	if opts.Migrate {
+		if err := client.Schema.Create(ctx, migrate.WithDropColumn(true)); err != nil {
+			_ = client.Close()
+			_ = db.Close()
+			return nil, err
+		}
 	}
 
 	backend := &sqlBackend{
@@ -116,7 +140,14 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	s.repo = &Repository{
+	if opts.Migrate {
+		if err := s.ensureConfigRevision(ctx); err != nil {
+			_ = client.Close()
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	s.repo = &cronsun.Repository{
 		Jobs:     &sqlJobStore{backend: backend},
 		Groups:   &sqlGroupStore{backend: backend},
 		Nodes:    &sqlNodeStore{backend: backend},
@@ -124,6 +155,7 @@ func OpenSQL(cfg *conf.SQLConfig) (*SQLStorage, error) {
 		Accounts: &sqlAccountStore{backend: backend},
 		Sessions: &sqlSessionStore{backend: backend},
 		Stats:    &sqlStatStore{backend: backend},
+		Revision: &sqlRevisionStore{backend: backend},
 	}
 	return s, nil
 }
@@ -175,12 +207,12 @@ func isSQLiteMemoryDSN(dsn string) bool {
 }
 
 // Repository 返回由当前 SQL 后端构建的仓储集合。
-func (s *SQLStorage) Repository() *Repository {
+func (s *SQLStorage) Repository() *cronsun.Repository {
 	return s.repo
 }
 
 // Coordinator 返回由当前 SQL 后端构建的协调器。
-func (s *SQLStorage) Coordinator() Coordinator {
+func (s *SQLStorage) Coordinator() cronsun.Coordinator {
 	return s.coord
 }
 
@@ -199,6 +231,7 @@ func (s *SQLStorage) Reset(ctx context.Context) error {
 	var errs []error
 	for _, fn := range []func() error{
 		func() error { _, err := s.client.Instruction.Delete().Exec(ctx); return err },
+		func() error { _, err := s.client.Notice.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.Job.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.NodeGroup.Delete().Exec(ctx); return err },
 		func() error { _, err := s.client.Node.Delete().Exec(ctx); return err },
@@ -209,7 +242,7 @@ func (s *SQLStorage) Reset(ctx context.Context) error {
 		func() error { _, err := s.client.Session.Delete().Exec(ctx); return err },
 		func() error {
 			_, err := s.client.JobLock.Delete().
-				Where(joblock.LockKeyNotIn(sqlSerializeInstructions)).
+				Where(joblock.LockKeyNotIn(sqlSerializeInstructions, sqlSerializeNotices)).
 				Exec(ctx)
 			return err
 		},
@@ -236,35 +269,30 @@ func (s *SQLStorage) Close() error {
 	return err
 }
 
-// CleanupInstructions 分批删除早于 before 的指令/通知记录，避免 instructions 表无限增长，
+// CleanupInstructions 分批删除早于 before 的指令与通知记录，避免表无限增长，
 // 也避免单条大 DELETE 长时间锁表。
 func (s *SQLStorage) CleanupInstructions(ctx context.Context, before time.Time) error {
-	size := cleanupBatchSize
-	if size <= 0 {
-		size = 1
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		ids, err := s.client.Instruction.Query().
+	errInstructions := deleteBatched(ctx, func(limit int) ([]int, error) {
+		return s.client.Instruction.Query().
 			Where(instruction.CreatedAtLT(before)).
 			Order(instruction.ByID()).
-			Limit(size).
+			Limit(limit).
 			IDs(ctx)
-		if err != nil {
-			return err
-		}
-		if len(ids) == 0 {
-			return nil
-		}
-		if _, err := s.client.Instruction.Delete().Where(instruction.IDIn(ids...)).Exec(ctx); err != nil {
-			return err
-		}
-		if len(ids) < size {
-			return nil
-		}
-	}
+	}, func(ids []int) error {
+		_, err := s.client.Instruction.Delete().Where(instruction.IDIn(ids...)).Exec(ctx)
+		return err
+	})
+	errNotices := deleteBatched(ctx, func(limit int) ([]int, error) {
+		return s.client.Notice.Query().
+			Where(notice.CreatedAtLT(before)).
+			Order(notice.ByID()).
+			Limit(limit).
+			IDs(ctx)
+	}, func(ids []int) error {
+		_, err := s.client.Notice.Delete().Where(notice.IDIn(ids...)).Exec(ctx)
+		return err
+	})
+	return errors.Join(errInstructions, errNotices)
 }
 
 // StartSweeper 启动后台过期清理任务（执行中进程、会话、过期锁与历史指令）。
@@ -318,8 +346,21 @@ func marshalPayload(payload any) (string, error) {
 	return p, nil
 }
 
+func (s *SQLStorage) ensureConfigRevision(ctx context.Context) error {
+	if _, err := s.client.ConfigRevision.Query().First(ctx); err == nil {
+		return nil
+	} else if !ent.IsNotFound(err) {
+		return err
+	}
+	_, err := s.client.ConfigRevision.Create().SetRevision(0).Save(ctx)
+	if err != nil && !isUniqueViolation(err) {
+		return err
+	}
+	return nil
+}
+
 func (s *SQLStorage) ensureSerializationLocks(ctx context.Context) error {
-	for _, key := range []string{sqlSerializeInstructions} {
+	for _, key := range []string{sqlSerializeInstructions, sqlSerializeNotices} {
 		_, err := s.client.JobLock.Query().Where(joblock.LockKeyEQ(key)).Only(ctx)
 		if err == nil {
 			continue
@@ -449,7 +490,7 @@ func isRetryableWrite(err error) bool {
 		strings.Contains(msg, "could not serialize access")
 }
 
-func jobRulesJSON(job *Job) (rules, to string, err error) {
+func jobRulesJSON(job *cronsun.Job) (rules, to string, err error) {
 	rb, err := json.Marshal(job.Rules)
 	if err != nil {
 		return "", "", err
@@ -461,8 +502,8 @@ func jobRulesJSON(job *Job) (rules, to string, err error) {
 	return string(rb), string(tb), nil
 }
 
-func entJobToJob(e *ent.Job) (*Job, error) {
-	job := &Job{
+func entJobToJob(e *ent.Job) (*cronsun.Job, error) {
+	job := &cronsun.Job{
 		ID:            e.JobID,
 		Name:          e.Name,
 		Group:         e.JobGroup,
@@ -489,11 +530,11 @@ func entJobToJob(e *ent.Job) (*Job, error) {
 			return nil, fmt.Errorf("job[%s/%s] umarshal to err: %w", e.JobGroup, e.JobID, err)
 		}
 	}
-	job.splitCmd()
+	job.SplitCmd()
 	return job, nil
 }
 
-func groupNodeIDsJSON(g *Group) (string, error) {
+func groupNodeIDsJSON(g *cronsun.Group) (string, error) {
 	b, err := json.Marshal(g.NodeIDs)
 	if err != nil {
 		return "", err
@@ -501,8 +542,8 @@ func groupNodeIDsJSON(g *Group) (string, error) {
 	return string(b), nil
 }
 
-func entGroupToGroup(e *ent.NodeGroup) (*Group, error) {
-	g := &Group{
+func entGroupToGroup(e *ent.NodeGroup) (*cronsun.Group, error) {
+	g := &cronsun.Group{
 		ID:      e.GroupID,
 		Name:    e.Name,
 		Version: e.Version,
@@ -515,8 +556,8 @@ func entGroupToGroup(e *ent.NodeGroup) (*Group, error) {
 	return g, nil
 }
 
-func jobLogFromEnt(e *ent.JobLog) *JobLog {
-	l := &JobLog{
+func jobLogFromEnt(e *ent.JobLog) *cronsun.JobLog {
+	l := &cronsun.JobLog{
 		ID:        e.LogID,
 		JobID:     e.JobID,
 		JobGroup:  e.JobGroup,
@@ -537,19 +578,19 @@ func jobLogFromEnt(e *ent.JobLog) *JobLog {
 	return l
 }
 
-func jobLogListFromEnt(e *ent.JobLog) *JobLog {
+func jobLogListFromEnt(e *ent.JobLog) *cronsun.JobLog {
 	l := jobLogFromEnt(e)
 	l.Command = ""
 	l.Output = ""
 	return l
 }
 
-func jobLatestLogFromEnt(e *ent.JobLatestLog) *JobLatestLog {
+func jobLatestLogFromEnt(e *ent.JobLatestLog) *cronsun.JobLatestLog {
 	logID := e.RefLogID
 	if logID == "" {
 		logID = e.LogID
 	}
-	latest := &JobLatestLog{RefLogID: logID}
+	latest := &cronsun.JobLatestLog{RefLogID: logID}
 	latest.ID = logID
 	latest.JobID = e.JobID
 	latest.JobGroup = e.JobGroup
@@ -569,22 +610,22 @@ func jobLatestLogFromEnt(e *ent.JobLatestLog) *JobLatestLog {
 	return latest
 }
 
-func accountFromEnt(e *ent.Account) *Account {
-	return &Account{
+func accountFromEnt(e *ent.Account) *cronsun.Account {
+	return &cronsun.Account{
 		ID:           e.AccountID,
-		Role:         Role(e.Role),
+		Role:         cronsun.Role(e.Role),
 		Email:        e.Email,
 		Password:     e.Password,
 		Salt:         e.Salt,
-		Status:       UserStatus(e.Status),
+		Status:       cronsun.UserStatus(e.Status),
 		Session:      e.Session,
 		Unchangeable: e.Unchangeable,
 		CreateTime:   e.CreateTime,
 	}
 }
 
-func statFromEnt(e *ent.Stat) *StatExecuted {
-	return &StatExecuted{
+func statFromEnt(e *ent.Stat) *cronsun.StatExecuted {
+	return &cronsun.StatExecuted{
 		Total:     e.Total,
 		Successed: e.Successed,
 		Failed:    e.Failed,
@@ -592,8 +633,8 @@ func statFromEnt(e *ent.Stat) *StatExecuted {
 	}
 }
 
-func nodeFromEnt(e *ent.Node) *Node {
-	n := &Node{
+func nodeFromEnt(e *ent.Node) *cronsun.Node {
+	n := &cronsun.Node{
 		ID:       e.NodeID,
 		PID:      e.Pid,
 		IP:       e.IP,
@@ -626,21 +667,4 @@ func timePtrIfNotZero(t time.Time) *time.Time {
 	}
 	t = t.UTC()
 	return &t
-}
-
-func procFromEnt(e *ent.Proc) *Process {
-	return &Process{
-		ID:     e.ProcID,
-		JobID:  e.JobID,
-		Group:  e.JobGroup,
-		NodeID: e.NodeID,
-		ProcessVal: ProcessVal{ //nolint:modernize // 显式写出嵌入字段类型以保持结构清晰
-			Time:   e.StartTime,
-			Killed: e.Killed,
-		},
-	}
-}
-
-func isExpired(t *time.Time, now time.Time) bool {
-	return t != nil && !t.After(now)
 }

@@ -28,11 +28,11 @@ var (
 	initMu      sync.Mutex
 
 	_Uid int
-
-	sqlStorage *SQLStorage
 )
 
-func Init(baseConfFile string, watchConfiFile bool) (err error) {
+// InitConfig 仅加载配置并初始化进程级基础信息，不打开数据库连接。
+// 供通过控制面 API 访问数据的 node 进程使用。
+func InitConfig(baseConfFile string, watchConfiFile bool) (err error) {
 	initMu.Lock()
 	defer initMu.Unlock()
 	if initialized {
@@ -49,53 +49,18 @@ func Init(baseConfFile string, watchConfiFile bool) (err error) {
 		return fmt.Errorf("Init Config failed: %w", err)
 	}
 
-	// init SQL storage
-	sqlCfg := conf.Get().SQL
-	if sqlStorage, err = OpenSQL(sqlCfg); err != nil {
-		// 允许修正配置后重试 Init，需要清除配置初始化标记以便重新加载。
-		conf.Reset()
-		return fmt.Errorf("connect to SQL %s failed: %w",
-			sqlCfg.Driver, err)
-	}
-
-	// 组装仓储与协调器实现，业务层仅依赖接口。
-	SetRepository(sqlStorage.Repository())
-	SetCoordinator(sqlStorage.Coordinator())
-
 	_Uid = os.Getuid()
-
 	initialized = true
 	return
 }
 
-// GetSQLStorage 返回当前 SQL 存储实例。
-func GetSQLStorage() *SQLStorage {
+// ResetInit 清除进程初始化标记并清理默认仓储/协调器引用，供存储层关闭后重新初始化使用。
+func ResetInit() {
 	initMu.Lock()
 	defer initMu.Unlock()
-	return sqlStorage
-}
-
-// StartSweeper 启动当前 SQL 存储的过期清理任务，仅 web 进程需要调用。
-func StartSweeper() {
-	if s := GetSQLStorage(); s != nil {
-		s.StartSweeper()
-	}
-}
-
-// CloseSQL 关闭当前 SQL 存储实例并清理默认仓储/协调器引用。
-func CloseSQL() error {
-	initMu.Lock()
-	defer initMu.Unlock()
-	if sqlStorage == nil {
-		return nil
-	}
-	err := sqlStorage.Close()
-	sqlStorage = nil
 	SetRepository(nil)
 	SetCoordinator(nil)
-	conf.Reset()
 	initialized = false
-	return err
 }
 
 const (

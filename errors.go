@@ -1,6 +1,9 @@
 package cronsun
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 var (
 	ErrNotFound        = errors.New("record not found")
@@ -27,3 +30,16 @@ var (
 	ErrSecurityInvalidUser = errors.New("security error: the user is not on the whitelist")
 	ErrNilRule             = errors.New("invalid job rule, empty timer")
 )
+
+// IsUniqueViolation 供上层把唯一约束冲突映射为 HTTP 409 等语义。
+// 这里仅基于错误文本判断，避免根包引入数据库驱动依赖。
+func IsUniqueViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint") ||
+		strings.Contains(msg, "duplicate entry") ||
+		strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "unique failed")
+}

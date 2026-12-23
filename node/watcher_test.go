@@ -142,10 +142,16 @@ func (s *testNodeStore) IsAlive(ctx context.Context, id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n, ok := s.byID[id]
-	return ok && n.Alived, nil
+	if !ok || !n.Alived {
+		return false, nil
+	}
+	if n.ExpireAt.IsZero() {
+		return true, nil
+	}
+	return n.ExpireAt.After(time.Now().UTC()), nil
 }
 
-func (s *testNodeStore) Touch(ctx context.Context, id string, expireAt time.Time) (bool, error) {
+func (s *testNodeStore) Touch(ctx context.Context, id string, ttl time.Duration) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.touchCalls++
@@ -153,23 +159,38 @@ func (s *testNodeStore) Touch(ctx context.Context, id string, expireAt time.Time
 	if !ok {
 		return false, nil
 	}
-	n.ExpireAt = expireAt
+	n.ExpireAt = time.Now().UTC().Add(ttl)
 	n.Alived = true
 	cp := *n
 	s.nodes = append(s.nodes, &cp)
 	return true, nil
 }
 
-func (s *testNodeStore) MarkOffline(ctx context.Context, id string, now time.Time) (bool, error) {
+func (s *testNodeStore) MarkOffline(ctx context.Context, id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n, ok := s.byID[id]
-	if !ok || !n.Alived || n.ExpireAt.IsZero() || n.ExpireAt.After(now) {
+	if !ok || !n.Alived || n.ExpireAt.IsZero() || n.ExpireAt.After(time.Now().UTC()) {
 		return false, nil
 	}
 	n.Alived = false
 	n.ExpireAt = time.Time{}
 	return true, nil
+}
+
+func (s *testNodeStore) ListExpired(ctx context.Context) ([]*cronsun.Node, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	out := make([]*cronsun.Node, 0)
+	for _, n := range s.byID {
+		if !n.Alived || n.ExpireAt.IsZero() || n.ExpireAt.After(now) {
+			continue
+		}
+		cp := *n
+		out = append(out, &cp)
+	}
+	return out, nil
 }
 
 func (s *testNodeStore) touchCount() int {
@@ -556,4 +577,121 @@ func TestNodeStopWaitsForOnceJobsAndRejectsNewOnes(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	_, err = os.Stat(target2)
 	assert.True(t, os.IsNotExist(err), "停止过程中不应启动新的 once 任务")
+}
+
+type fakeEventWatcher struct {
+	connectedOnce sync.Once
+	connected     chan struct{}
+	events        chan cronsun.Event
+}
+
+func newFakeEventWatcher() *fakeEventWatcher {
+	return &fakeEventWatcher{
+		connected: make(chan struct{}),
+		events:    make(chan cronsun.Event, 8),
+	}
+}
+
+func (f *fakeEventWatcher) WatchEvents(ctx context.Context, nodeID string, onConnect func(), onEvent func(cronsun.Event)) error {
+	if onConnect != nil {
+		onConnect()
+	}
+	f.connectedOnce.Do(func() { close(f.connected) })
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev := <-f.events:
+			if onEvent != nil {
+				onEvent(ev)
+			}
+		}
+	}
+}
+
+func TestNodeHandleEventSignals(t *testing.T) {
+	n := newTestNode()
+	n.reconcileCh = make(chan struct{}, 1)
+	n.instrCh = make(chan struct{}, 1)
+	n.procCh = make(chan struct{}, 1)
+
+	expectSignal := func(ch chan struct{}, name string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+			t.Fatalf("expected %s signal", name)
+		}
+	}
+	n.handleEvent(cronsun.Event{Type: cronsun.EventConfigChanged})
+	expectSignal(n.reconcileCh, "reconcile")
+	n.handleEvent(cronsun.Event{Type: cronsun.EventInstructions})
+	expectSignal(n.instrCh, "instructions")
+	n.handleEvent(cronsun.Event{Type: cronsun.EventProcKilled})
+	expectSignal(n.procCh, "proc kill")
+	// 未知事件不产生信号
+	n.handleEvent(cronsun.Event{Type: "unknown"})
+	select {
+	case <-n.reconcileCh:
+		t.Fatal("unexpected signal for unknown event")
+	default:
+	}
+}
+
+func TestNodeWatchEventsTriggersResyncAndEvents(t *testing.T) {
+	n := newTestNode()
+	n.reconcileCh = make(chan struct{}, 1)
+	n.instrCh = make(chan struct{}, 1)
+	n.procCh = make(chan struct{}, 1)
+	n.loopDone = make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	n.ctx, n.cancel = ctx, cancel
+	fake := newFakeEventWatcher()
+	n.repo = &cronsun.Repository{Events: fake}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n.watchEvents()
+	}()
+
+	select {
+	case <-fake.connected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watcher did not connect")
+	}
+	// 连接建立后应触发一次全量同步信号
+	for _, ch := range []chan struct{}{n.reconcileCh, n.instrCh, n.procCh} {
+		select {
+		case <-ch:
+		case <-time.After(time.Second):
+			t.Fatal("expected resync signal after connect")
+		}
+	}
+
+	fake.events <- cronsun.Event{Type: cronsun.EventConfigChanged}
+	select {
+	case <-n.reconcileCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected reconcile signal")
+	}
+	fake.events <- cronsun.Event{Type: cronsun.EventInstructions}
+	select {
+	case <-n.instrCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected instructions signal")
+	}
+	fake.events <- cronsun.Event{Type: cronsun.EventProcKilled}
+	select {
+	case <-n.procCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected proc signal")
+	}
+
+	close(n.loopDone)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchEvents did not stop after loopDone closed")
+	}
 }

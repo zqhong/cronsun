@@ -593,6 +593,11 @@ func (j *Job) Normalize() {
 	j.alone()
 }
 
+// SplitCmd 解析命令参数，供存储层从实体还原任务时复用。
+func (j *Job) SplitCmd() {
+	j.splitCmd()
+}
+
 func (j *Job) splitCmd() {
 	command := strings.TrimSpace(j.Command)
 	if command == "" {

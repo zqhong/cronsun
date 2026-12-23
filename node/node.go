@@ -60,9 +60,16 @@ type Node struct {
 	metaMu sync.Mutex
 
 	// 以下字段仅由各自的轮询循环读写。
-	instrCursor int64
-	instrReady  bool
-	killedProcs map[string]bool
+	instrCursor    int64
+	instrReady     bool
+	killedProcs    map[string]bool
+	configRev      int64
+	configRevKnown bool
+
+	// 控制面推送触发信号（容量 1，事件可合并）。
+	reconcileCh chan struct{}
+	instrCh     chan struct{}
+	procCh      chan struct{}
 
 	// mu 保护 jobs/groups/cmds/cronEntryIDIndex/link/delIDs 等内部状态。
 	mu sync.RWMutex
@@ -134,11 +141,14 @@ func NewNodeWithServices(cfg *conf.Conf, repo *cronsun.Repository, coord cronsun
 		delIDs:      make(map[string]bool, 8),
 		killedProcs: make(map[string]bool),
 
-		ttl:      cfg.TTL,
-		done:     make(chan struct{}),
-		loopDone: make(chan struct{}),
-		ctx:      ctx,
-		cancel:   cancel,
+		ttl:         cfg.TTL,
+		done:        make(chan struct{}),
+		loopDone:    make(chan struct{}),
+		ctx:         ctx,
+		cancel:      cancel,
+		reconcileCh: make(chan struct{}, 1),
+		instrCh:     make(chan struct{}, 1),
+		procCh:      make(chan struct{}, 1),
 	}
 	return
 }
@@ -178,7 +188,11 @@ func (n *Node) existPresence() (int, error) {
 		}
 		return -1, err
 	}
-	if !node.ExpireAt.After(time.Now().UTC()) {
+	alive, err := repo.Nodes.IsAlive(ctx, n.ID)
+	if err != nil {
+		return -1, err
+	}
+	if !alive {
 		return -1, nil
 	}
 	if node.IP != "" && n.IP != "" && node.IP != n.IP || node.Hostname != "" && n.Hostname != "" && node.Hostname != n.Hostname {
@@ -204,8 +218,10 @@ func (n *Node) set() error {
 	if repo == nil || repo.Nodes == nil {
 		return cronsun.ErrNotInitialized
 	}
+	lease := n.lease()
 	n.metaMu.Lock()
-	n.ExpireAt = time.Now().UTC().Add(time.Duration(n.ttl+2) * time.Second)
+	// 本地 ExpireAt 仅作展示参考，真正的过期时间由存储层按数据库时间计算。
+	n.ExpireAt = time.Now().UTC().Add(lease)
 	cp := *n.Node
 	n.metaMu.Unlock()
 	ctx, cancel := n.dbContext()
@@ -213,8 +229,16 @@ func (n *Node) set() error {
 	if err := repo.Nodes.Upsert(ctx, &cp); err != nil {
 		return err
 	}
+	if _, err := repo.Nodes.Touch(ctx, n.ID, lease); err != nil {
+		return err
+	}
 	n.writePIDFile()
 	return nil
+}
+
+// lease 返回节点心跳租约时长；额外预留 2 秒宽限，避免心跳抖动导致误判离线。
+func (n *Node) lease() time.Duration {
+	return time.Duration(n.ttl+2) * time.Second
 }
 
 func (n *Node) writePIDFile() {
@@ -286,21 +310,32 @@ func (n *Node) keepAlive() {
 			ok := false
 			repo := n.repository()
 			if repo != nil && repo.Nodes != nil {
-				expireAt := time.Now().UTC().Add(time.Duration(n.ttl+2) * time.Second)
+				lease := n.lease()
 				ctx, cancel := n.dbContext()
-				touched, err := repo.Nodes.Touch(ctx, n.ID, expireAt)
+				var (
+					touched bool
+					err     error
+				)
+				if hb, canMerge := repo.Nodes.(cronsun.NodeHeartbeater); canMerge {
+					// 控制面 RPC 客户端支持将续期与刷新执行中任务合并为一次调用。
+					touched, err = hb.Heartbeat(ctx, n.ID, lease)
+				} else {
+					touched, err = repo.Nodes.Touch(ctx, n.ID, lease)
+					if err == nil && touched {
+						if coord := n.coordinator(); coord != nil {
+							if refreshErr := coord.RefreshProcs(ctx, n.ID); refreshErr != nil {
+								log.Warnf("%s refresh procs err: %s", n.String(), refreshErr.Error())
+							}
+						}
+					}
+				}
 				if err != nil {
 					log.Warnf("%s touch node err: %s, try to reset...", n.String(), err.Error())
 				} else if touched {
 					n.metaMu.Lock()
-					n.ExpireAt = expireAt
+					n.ExpireAt = time.Now().UTC().Add(lease)
 					n.metaMu.Unlock()
 					ok = true
-					if coord := n.coordinator(); coord != nil {
-						if err := coord.RefreshProcs(ctx, n.ID); err != nil {
-							log.Warnf("%s refresh procs err: %s", n.String(), err.Error())
-						}
-					}
 				}
 				cancel()
 			}
@@ -684,9 +719,10 @@ func (n *Node) KillExcutingProc(process *cronsun.Process) {
 }
 
 var (
-	nodeReconcileInterval       = 3 * time.Second
-	nodeInstructionPollInterval = time.Second
-	nodeProcPollInterval        = time.Second
+	// 以下轮询间隔作为控制面推送不可用时的兜底；正常情况下由 SSE 事件即时唤醒。
+	nodeReconcileInterval       = 15 * time.Second
+	nodeInstructionPollInterval = 10 * time.Second
+	nodeProcPollInterval        = 10 * time.Second
 	nodeStopTimeout             = 30 * time.Second
 )
 
@@ -702,6 +738,8 @@ func (n *Node) instructionLoop() {
 			return
 		case <-n.nodeContext().Done():
 			return
+		case <-n.instrCh:
+			n.pollInstructions()
 		case <-ticker.C:
 			n.pollInstructions()
 		}
@@ -813,6 +851,8 @@ func (n *Node) procLoop() {
 			return
 		case <-n.nodeContext().Done():
 			return
+		case <-n.procCh:
+			n.pollKilledProcs()
 		case <-ticker.C:
 			n.pollKilledProcs()
 		}
@@ -854,6 +894,15 @@ func (n *Node) pollKilledProcs() {
 	}
 }
 
+func (n *Node) runReconcile() {
+	start := time.Now()
+	reconcileErr := n.reconcile()
+	cronsun.RecordReconcile(time.Since(start), reconcileErr)
+	if reconcileErr != nil {
+		log.Warnf("%s reconcile err: %s", n.String(), reconcileErr.Error())
+	}
+}
+
 func (n *Node) reconcileLoop() {
 	ticker := time.NewTicker(nodeReconcileInterval)
 	defer ticker.Stop()
@@ -865,15 +914,67 @@ func (n *Node) reconcileLoop() {
 			return
 		case <-n.nodeContext().Done():
 			return
+		case <-n.reconcileCh:
+			n.runReconcile()
 		case <-ticker.C:
-			start := time.Now()
-			reconcileErr := n.reconcile()
-			cronsun.RecordReconcile(time.Since(start), reconcileErr)
-			if reconcileErr != nil {
-				log.Warnf("%s reconcile err: %s", n.String(), reconcileErr.Error())
-			}
+			n.runReconcile()
 		}
 	}
+}
+
+func (n *Node) eventWatcher() cronsun.EventWatcher {
+	repo := n.repository()
+	if repo == nil {
+		return nil
+	}
+	return repo.Events
+}
+
+func (n *Node) signalEvent(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// handleEvent 把控制面推送的轻量事件转换为对应后台循环的唤醒信号。
+func (n *Node) handleEvent(ev cronsun.Event) {
+	switch ev.Type {
+	case cronsun.EventConfigChanged:
+		n.signalEvent(n.reconcileCh)
+	case cronsun.EventInstructions:
+		n.signalEvent(n.instrCh)
+	case cronsun.EventProcKilled:
+		n.signalEvent(n.procCh)
+	}
+}
+
+// watchEvents 维护与控制面的 SSE 长连接：连接或重连成功后立即触发一次全量同步以补拉遗漏，
+// 之后按事件唤醒对应循环；ctx 取消（节点停止）后退出。
+func (n *Node) watchEvents() {
+	watcher := n.eventWatcher()
+	if watcher == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(n.nodeContext())
+	defer cancel()
+	go func() {
+		select {
+		case <-n.loopDone:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	onConnect := func() {
+		n.signalEvent(n.reconcileCh)
+		n.signalEvent(n.instrCh)
+		n.signalEvent(n.procCh)
+	}
+	onEvent := n.handleEvent
+	_ = watcher.WatchEvents(ctx, n.ID, onConnect, onEvent)
 }
 
 // sameJobConfig 比较节点的任务配置内容（忽略运行期平均值/版本号等易变字段），
@@ -924,18 +1025,72 @@ func (n *Node) reconcileSnapshot(repo *cronsun.Repository) ([]*cronsun.Group, []
 	return groupList, rawJobs, nil
 }
 
+// configRevision 读取当前配置全局版本号；未配置版本存储或版本行尚未初始化时返回 unknown。
+func (n *Node) configRevision(repo *cronsun.Repository) (rev int64, ok bool, err error) {
+	if repo.Revision == nil {
+		return 0, false, nil
+	}
+	ctx, cancel := n.dbContext()
+	defer cancel()
+	rev, err = repo.Revision.Revision(ctx)
+	if err != nil {
+		if errors.Is(err, cronsun.ErrNotFound) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	return rev, true, nil
+}
+
 // reconcile 以数据库为准全量对账本节点的分组、任务与定时命令。
-// node 不再消费任务/分组变更事件，而是按 nodeReconcileInterval 周期全量对账，
+// node 不再消费任务/分组变更事件，而是按 nodeReconcileInterval 周期对账，
 // 天然具备自愈能力。数据库读取在锁外完成，避免慢查询阻塞指令处理。
+// 配置版本号未变化时直接跳过快照拉取，降低全表查询压力。
 func (n *Node) reconcile() error {
 	repo := n.repository()
 	if repo == nil || repo.Groups == nil || repo.Jobs == nil {
 		return cronsun.ErrNotInitialized
 	}
 
-	groupList, rawJobs, err := n.reconcileSnapshot(repo)
-	if err != nil {
-		return err
+	var (
+		groupList           []*cronsun.Group
+		rawJobs             []*cronsun.Job
+		revBefore, revAfter int64
+		hasRev, hasRevAfter bool
+		err                 error
+	)
+	if repo.Snapshot != nil {
+		ctx, cancel := n.dbContext()
+		snap, snapErr := repo.Snapshot.FetchSnapshot(ctx, n.ID, n.configRev, n.configRevKnown)
+		cancel()
+		if snapErr != nil {
+			return snapErr
+		}
+		if snap == nil || snap.NotModified {
+			return nil
+		}
+		groupList, rawJobs = snap.Groups, snap.Jobs
+		revBefore, revAfter = snap.Revision, snap.Revision
+		hasRev = snap.Revision > 0
+		hasRevAfter = hasRev
+	} else {
+		revBefore, hasRev, err = n.configRevision(repo)
+		if err != nil {
+			return err
+		}
+		if n.configRevKnown && hasRev && revBefore == n.configRev {
+			return nil
+		}
+
+		groupList, rawJobs, err = n.reconcileSnapshot(repo)
+		if err != nil {
+			return err
+		}
+		var revErr error
+		revAfter, hasRevAfter, revErr = n.configRevision(repo)
+		if revErr != nil {
+			hasRevAfter = false
+		}
 	}
 
 	desiredGroups := make(map[string]*cronsun.Group, len(groupList))
@@ -1016,6 +1171,12 @@ func (n *Node) reconcile() error {
 		rebuilt.addJob(job)
 	}
 	n.link = rebuilt
+
+	// 仅当快照读取前后版本一致时才记录版本号，避免误把半途快照当成最新状态。
+	if hasRev && hasRevAfter && revBefore == revAfter {
+		n.configRev = revBefore
+		n.configRevKnown = true
+	}
 	return nil
 }
 
@@ -1045,6 +1206,9 @@ func (n *Node) Run() (err error) {
 	n.metaMu.Unlock()
 	n.syncNode()
 
+	if n.eventWatcher() != nil {
+		n.loopWG.Go(n.watchEvents)
+	}
 	n.loopWG.Go(n.reconcileLoop)
 	n.loopWG.Go(n.instructionLoop)
 	n.loopWG.Go(n.procLoop)

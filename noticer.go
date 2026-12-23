@@ -290,7 +290,7 @@ func consumeNotices(ctx context.Context, n Noticer) {
 		log.Warnf("start noticer err: %s", ErrNotInitialized.Error())
 		return
 	}
-	cursor := latestInstructionCursor(ctx, coord)
+	cursor := latestNoticeCursor(ctx, coord)
 	if ctx.Err() != nil {
 		return
 	}
@@ -302,7 +302,7 @@ func consumeNotices(ctx context.Context, n Noticer) {
 			return
 		case <-ticker.C:
 		}
-		list, err := coord.PollInstructions(ctx, cursor, 200)
+		list, err := coord.PollNotices(ctx, cursor, 200)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Warnf("poll notices err: %s", err.Error())
@@ -311,9 +311,6 @@ func consumeNotices(ctx context.Context, n Noticer) {
 		}
 		for _, ins := range list {
 			cursor = ins.ID
-			if ins.Kind != InstructionNotice {
-				continue
-			}
 			msg := new(Message)
 			if err := json.Unmarshal([]byte(ins.Payload), msg); err != nil {
 				log.Warnf("msg[%s] umarshal err: %s", ins.Payload, err.Error())
@@ -327,16 +324,16 @@ func consumeNotices(ctx context.Context, n Noticer) {
 	}
 }
 
-func latestInstructionCursor(ctx context.Context, coord Coordinator) int64 {
+func latestNoticeCursor(ctx context.Context, coord Coordinator) int64 {
 	for {
 		if ctx.Err() != nil {
 			return 0
 		}
-		id, err := coord.LatestInstructionID(ctx)
+		id, err := coord.LatestNoticeID(ctx)
 		if err == nil {
 			return id
 		}
-		log.Warnf("get instruction cursor err: %s", err.Error())
+		log.Warnf("get notice cursor err: %s", err.Error())
 		select {
 		case <-ctx.Done():
 			return 0
@@ -354,19 +351,18 @@ func monitorNodes(ctx context.Context, n Noticer) {
 			return
 		case <-ticker.C:
 		}
-		nodes, err := listNodesForMonitor(ctx)
+		nodes, err := listExpiredNodesForMonitor(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
-				log.Warnf("list nodes err: %s", err.Error())
+				log.Warnf("list expired nodes err: %s", err.Error())
 			}
 			continue
 		}
-		now := time.Now().UTC()
 		for _, node := range nodes {
-			if node == nil || !node.Alived || node.ExpireAt.IsZero() || node.ExpireAt.After(now) {
+			if node == nil {
 				continue
 			}
-			claimed, err := markNodeOffline(ctx, node.ID, now)
+			claimed, err := markNodeOffline(ctx, node.ID)
 			if err != nil {
 				log.Warnf("claim node[%s] offline alert err: %s", node.ID, err.Error())
 				continue
@@ -374,6 +370,7 @@ func monitorNodes(ctx context.Context, n Noticer) {
 			if !claimed {
 				continue
 			}
+			now := time.Now().UTC()
 			log.Errorf("cronnode offline detected, node UUID: %s", node.ID)
 			var to []string
 			if mailCfg := conf.Get().Mail; mailCfg != nil {
@@ -389,22 +386,22 @@ func monitorNodes(ctx context.Context, n Noticer) {
 	}
 }
 
-func listNodesForMonitor(ctx context.Context) ([]*Node, error) {
+func listExpiredNodesForMonitor(ctx context.Context) ([]*Node, error) {
 	repo := DefaultRepository()
 	if repo == nil || repo.Nodes == nil {
 		return nil, ErrNotInitialized
 	}
 	callCtx, cancel := context.WithTimeout(ctx, defaultDBTimeout)
 	defer cancel()
-	return repo.Nodes.List(callCtx)
+	return repo.Nodes.ListExpired(callCtx)
 }
 
-func markNodeOffline(ctx context.Context, id string, now time.Time) (bool, error) {
+func markNodeOffline(ctx context.Context, id string) (bool, error) {
 	repo := DefaultRepository()
 	if repo == nil || repo.Nodes == nil {
 		return false, ErrNotInitialized
 	}
 	callCtx, cancel := context.WithTimeout(ctx, defaultDBTimeout)
 	defer cancel()
-	return repo.Nodes.MarkOffline(callCtx, id, now)
+	return repo.Nodes.MarkOffline(callCtx, id)
 }

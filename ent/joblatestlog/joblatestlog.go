@@ -29,10 +29,6 @@ const (
 	FieldHostname = "hostname"
 	// FieldIP holds the string denoting the ip field in the database.
 	FieldIP = "ip"
-	// FieldCommand holds the string denoting the command field in the database.
-	FieldCommand = "command"
-	// FieldOutput holds the string denoting the output field in the database.
-	FieldOutput = "output"
 	// FieldSuccess holds the string denoting the success field in the database.
 	FieldSuccess = "success"
 	// FieldBeginTime holds the string denoting the begin_time field in the database.
@@ -57,8 +53,6 @@ var Columns = []string{
 	FieldNodeID,
 	FieldHostname,
 	FieldIP,
-	FieldCommand,
-	FieldOutput,
 	FieldSuccess,
 	FieldBeginTime,
 	FieldEndTime,
@@ -161,16 +155,6 @@ func ByHostname(opts ...sql.OrderTermOption) OrderOption {
 // ByIP orders the results by the ip field.
 func ByIP(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldIP, opts...).ToFunc()
-}
-
-// ByCommand orders the results by the command field.
-func ByCommand(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldCommand, opts...).ToFunc()
-}
-
-// ByOutput orders the results by the output field.
-func ByOutput(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldOutput, opts...).ToFunc()
 }
 
 // BySuccess orders the results by the success field.

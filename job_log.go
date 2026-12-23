@@ -2,6 +2,9 @@ package cronsun
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"strconv"
 	"time"
 
 	"github.com/shunfei/cronsun/conf"
@@ -82,6 +85,7 @@ func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
 	j.Avg(t, et)
 
 	jl := &JobLog{
+		ID:    newJobLogID(),
 		JobID: j.ID,
 
 		JobGroup: j.Group,
@@ -116,6 +120,18 @@ func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
 		return
 	}
 
+	date := time.Now().Format("2006-01-02")
+	if reporter, ok := repo.JobLogs.(JobLogReporter); ok {
+		// 支持合并上报的存储（如节点 RPC）将日志与统计合并为一次调用。
+		ctx, cancel := dbContext()
+		err := reporter.Report(ctx, jl, date, success)
+		cancel()
+		if err != nil {
+			log.Errorf("%s", err.Error())
+		}
+		return
+	}
+
 	if repo.JobLogs != nil {
 		ctx, cancel := dbContext()
 		err := repo.JobLogs.Create(ctx, jl)
@@ -127,7 +143,7 @@ func CreateJobLog(j *Job, t time.Time, rs string, success bool) {
 
 	if repo.Stats != nil {
 		ctx, cancel := dbContext()
-		err := repo.Stats.IncrJobStat(ctx, time.Now().Format("2006-01-02"), success)
+		err := repo.Stats.IncrJobStat(ctx, date, success)
 		cancel()
 		if err != nil {
 			log.Errorf("increase stat.job %s", err.Error())
@@ -182,4 +198,13 @@ func EnsureJobLogIndex() error {
 		return err
 	}
 	return store.EnsureIndex(context.Background())
+}
+
+// newJobLogID 为执行日志生成稳定的唯一 ID，便于批量上报重试时在控制面做幂等去重。
+func newJobLogID() string {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	return hex.EncodeToString(b[:])
 }

@@ -12,10 +12,17 @@ const (
 	InstructionNotice = "notice"
 )
 
-// Instruction 是落库的待消费指令或通知，自增 ID 用作轮询游标。
+// Instruction 是落库的待消费控制指令，自增 ID 用作轮询游标。
 type Instruction struct {
 	ID        int64
 	Kind      string
+	Payload   string
+	CreatedAt time.Time
+}
+
+// Notice 是落库的待消费通知消息（如任务失败告警），与控制指令分表存储。
+type Notice struct {
+	ID        int64
 	Payload   string
 	CreatedAt time.Time
 }
@@ -42,6 +49,16 @@ type Locker interface {
 	Acquire(ctx context.Context, key string, ttl time.Duration) (Lock, bool, error)
 }
 
+// LockTokenLocker 暴露无状态的 token 锁操作，供控制面代理节点加锁请求。
+type LockTokenLocker interface {
+	// AcquireToken 尝试加锁并返回持有者 token。
+	AcquireToken(ctx context.Context, key string, ttl time.Duration) (token string, ok bool, err error)
+	// KeepAliveToken 为指定 token 持有的锁续期。
+	KeepAliveToken(ctx context.Context, key, token string, ttl time.Duration) error
+	// UnlockToken 释放指定 token 持有的锁。
+	UnlockToken(ctx context.Context, key, token string) error
+}
+
 // Coordinator 聚合分布式协调语义：分布式锁、低频指令轮询与执行中任务状态。
 type Coordinator interface {
 	Locker
@@ -52,8 +69,13 @@ type Coordinator interface {
 
 	// LatestInstructionID 返回当前最大指令 ID，消费者启动时以此作为起始游标。
 	LatestInstructionID(ctx context.Context) (int64, error)
-	// PollInstructions 返回 ID 大于 afterID 的指令，按 ID 升序，最多 limit 条。
+	// PollInstructions 返回 ID 大于 afterID 的控制指令（once/csctl），按 ID 升序，最多 limit 条。
 	PollInstructions(ctx context.Context, afterID int64, limit int) ([]Instruction, error)
+
+	// LatestNoticeID 返回当前最大通知 ID，通知消费者启动时以此作为起始游标。
+	LatestNoticeID(ctx context.Context) (int64, error)
+	// PollNotices 返回 ID 大于 afterID 的通知，按 ID 升序，最多 limit 条。
+	PollNotices(ctx context.Context, afterID int64, limit int) ([]Notice, error)
 
 	// 执行中任务信息（短生命周期状态）。
 	GetProc(ctx context.Context, proc *Process) (*Process, error)

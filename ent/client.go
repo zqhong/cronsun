@@ -15,6 +15,7 @@ import (
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
 	"github.com/shunfei/cronsun/ent/account"
+	"github.com/shunfei/cronsun/ent/configrevision"
 	"github.com/shunfei/cronsun/ent/instruction"
 	"github.com/shunfei/cronsun/ent/job"
 	"github.com/shunfei/cronsun/ent/joblatestlog"
@@ -22,6 +23,7 @@ import (
 	"github.com/shunfei/cronsun/ent/joblog"
 	"github.com/shunfei/cronsun/ent/node"
 	"github.com/shunfei/cronsun/ent/nodegroup"
+	"github.com/shunfei/cronsun/ent/notice"
 	"github.com/shunfei/cronsun/ent/proc"
 	"github.com/shunfei/cronsun/ent/session"
 	"github.com/shunfei/cronsun/ent/stat"
@@ -34,6 +36,8 @@ type Client struct {
 	Schema *migrate.Schema
 	// Account is the client for interacting with the Account builders.
 	Account *AccountClient
+	// ConfigRevision is the client for interacting with the ConfigRevision builders.
+	ConfigRevision *ConfigRevisionClient
 	// Instruction is the client for interacting with the Instruction builders.
 	Instruction *InstructionClient
 	// Job is the client for interacting with the Job builders.
@@ -48,6 +52,8 @@ type Client struct {
 	Node *NodeClient
 	// NodeGroup is the client for interacting with the NodeGroup builders.
 	NodeGroup *NodeGroupClient
+	// Notice is the client for interacting with the Notice builders.
+	Notice *NoticeClient
 	// Proc is the client for interacting with the Proc builders.
 	Proc *ProcClient
 	// Session is the client for interacting with the Session builders.
@@ -66,6 +72,7 @@ func NewClient(opts ...Option) *Client {
 func (c *Client) init() {
 	c.Schema = migrate.NewSchema(c.driver)
 	c.Account = NewAccountClient(c.config)
+	c.ConfigRevision = NewConfigRevisionClient(c.config)
 	c.Instruction = NewInstructionClient(c.config)
 	c.Job = NewJobClient(c.config)
 	c.JobLatestLog = NewJobLatestLogClient(c.config)
@@ -73,6 +80,7 @@ func (c *Client) init() {
 	c.JobLog = NewJobLogClient(c.config)
 	c.Node = NewNodeClient(c.config)
 	c.NodeGroup = NewNodeGroupClient(c.config)
+	c.Notice = NewNoticeClient(c.config)
 	c.Proc = NewProcClient(c.config)
 	c.Session = NewSessionClient(c.config)
 	c.Stat = NewStatClient(c.config)
@@ -166,19 +174,21 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 	cfg := c.config
 	cfg.driver = tx
 	return &Tx{
-		ctx:          ctx,
-		config:       cfg,
-		Account:      NewAccountClient(cfg),
-		Instruction:  NewInstructionClient(cfg),
-		Job:          NewJobClient(cfg),
-		JobLatestLog: NewJobLatestLogClient(cfg),
-		JobLock:      NewJobLockClient(cfg),
-		JobLog:       NewJobLogClient(cfg),
-		Node:         NewNodeClient(cfg),
-		NodeGroup:    NewNodeGroupClient(cfg),
-		Proc:         NewProcClient(cfg),
-		Session:      NewSessionClient(cfg),
-		Stat:         NewStatClient(cfg),
+		ctx:            ctx,
+		config:         cfg,
+		Account:        NewAccountClient(cfg),
+		ConfigRevision: NewConfigRevisionClient(cfg),
+		Instruction:    NewInstructionClient(cfg),
+		Job:            NewJobClient(cfg),
+		JobLatestLog:   NewJobLatestLogClient(cfg),
+		JobLock:        NewJobLockClient(cfg),
+		JobLog:         NewJobLogClient(cfg),
+		Node:           NewNodeClient(cfg),
+		NodeGroup:      NewNodeGroupClient(cfg),
+		Notice:         NewNoticeClient(cfg),
+		Proc:           NewProcClient(cfg),
+		Session:        NewSessionClient(cfg),
+		Stat:           NewStatClient(cfg),
 	}, nil
 }
 
@@ -196,19 +206,21 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 	cfg := c.config
 	cfg.driver = &txDriver{tx: tx, drv: c.driver}
 	return &Tx{
-		ctx:          ctx,
-		config:       cfg,
-		Account:      NewAccountClient(cfg),
-		Instruction:  NewInstructionClient(cfg),
-		Job:          NewJobClient(cfg),
-		JobLatestLog: NewJobLatestLogClient(cfg),
-		JobLock:      NewJobLockClient(cfg),
-		JobLog:       NewJobLogClient(cfg),
-		Node:         NewNodeClient(cfg),
-		NodeGroup:    NewNodeGroupClient(cfg),
-		Proc:         NewProcClient(cfg),
-		Session:      NewSessionClient(cfg),
-		Stat:         NewStatClient(cfg),
+		ctx:            ctx,
+		config:         cfg,
+		Account:        NewAccountClient(cfg),
+		ConfigRevision: NewConfigRevisionClient(cfg),
+		Instruction:    NewInstructionClient(cfg),
+		Job:            NewJobClient(cfg),
+		JobLatestLog:   NewJobLatestLogClient(cfg),
+		JobLock:        NewJobLockClient(cfg),
+		JobLog:         NewJobLogClient(cfg),
+		Node:           NewNodeClient(cfg),
+		NodeGroup:      NewNodeGroupClient(cfg),
+		Notice:         NewNoticeClient(cfg),
+		Proc:           NewProcClient(cfg),
+		Session:        NewSessionClient(cfg),
+		Stat:           NewStatClient(cfg),
 	}, nil
 }
 
@@ -238,8 +250,8 @@ func (c *Client) Close() error {
 // In order to add hooks to a specific client, call: `client.Node.Use(...)`.
 func (c *Client) Use(hooks ...Hook) {
 	for _, n := range []interface{ Use(...Hook) }{
-		c.Account, c.Instruction, c.Job, c.JobLatestLog, c.JobLock, c.JobLog, c.Node,
-		c.NodeGroup, c.Proc, c.Session, c.Stat,
+		c.Account, c.ConfigRevision, c.Instruction, c.Job, c.JobLatestLog, c.JobLock,
+		c.JobLog, c.Node, c.NodeGroup, c.Notice, c.Proc, c.Session, c.Stat,
 	} {
 		n.Use(hooks...)
 	}
@@ -249,8 +261,8 @@ func (c *Client) Use(hooks ...Hook) {
 // In order to add interceptors to a specific client, call: `client.Node.Intercept(...)`.
 func (c *Client) Intercept(interceptors ...Interceptor) {
 	for _, n := range []interface{ Intercept(...Interceptor) }{
-		c.Account, c.Instruction, c.Job, c.JobLatestLog, c.JobLock, c.JobLog, c.Node,
-		c.NodeGroup, c.Proc, c.Session, c.Stat,
+		c.Account, c.ConfigRevision, c.Instruction, c.Job, c.JobLatestLog, c.JobLock,
+		c.JobLog, c.Node, c.NodeGroup, c.Notice, c.Proc, c.Session, c.Stat,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -261,6 +273,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 	switch m := m.(type) {
 	case *AccountMutation:
 		return c.Account.mutate(ctx, m)
+	case *ConfigRevisionMutation:
+		return c.ConfigRevision.mutate(ctx, m)
 	case *InstructionMutation:
 		return c.Instruction.mutate(ctx, m)
 	case *JobMutation:
@@ -275,6 +289,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.Node.mutate(ctx, m)
 	case *NodeGroupMutation:
 		return c.NodeGroup.mutate(ctx, m)
+	case *NoticeMutation:
+		return c.Notice.mutate(ctx, m)
 	case *ProcMutation:
 		return c.Proc.mutate(ctx, m)
 	case *SessionMutation:
@@ -416,6 +432,139 @@ func (c *AccountClient) mutate(ctx context.Context, m *AccountMutation) (Value, 
 		return (&AccountDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown Account mutation op: %q", m.Op())
+	}
+}
+
+// ConfigRevisionClient is a client for the ConfigRevision schema.
+type ConfigRevisionClient struct {
+	config
+}
+
+// NewConfigRevisionClient returns a client for the ConfigRevision from the given config.
+func NewConfigRevisionClient(c config) *ConfigRevisionClient {
+	return &ConfigRevisionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `configrevision.Hooks(f(g(h())))`.
+func (c *ConfigRevisionClient) Use(hooks ...Hook) {
+	c.hooks.ConfigRevision = append(c.hooks.ConfigRevision, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `configrevision.Intercept(f(g(h())))`.
+func (c *ConfigRevisionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.ConfigRevision = append(c.inters.ConfigRevision, interceptors...)
+}
+
+// Create returns a builder for creating a ConfigRevision entity.
+func (c *ConfigRevisionClient) Create() *ConfigRevisionCreate {
+	mutation := newConfigRevisionMutation(c.config, OpCreate)
+	return &ConfigRevisionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of ConfigRevision entities.
+func (c *ConfigRevisionClient) CreateBulk(builders ...*ConfigRevisionCreate) *ConfigRevisionCreateBulk {
+	return &ConfigRevisionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *ConfigRevisionClient) MapCreateBulk(slice any, setFunc func(*ConfigRevisionCreate, int)) *ConfigRevisionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &ConfigRevisionCreateBulk{err: fmt.Errorf("calling to ConfigRevisionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*ConfigRevisionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &ConfigRevisionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for ConfigRevision.
+func (c *ConfigRevisionClient) Update() *ConfigRevisionUpdate {
+	mutation := newConfigRevisionMutation(c.config, OpUpdate)
+	return &ConfigRevisionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *ConfigRevisionClient) UpdateOne(_m *ConfigRevision) *ConfigRevisionUpdateOne {
+	mutation := newConfigRevisionMutation(c.config, OpUpdateOne, withConfigRevision(_m))
+	return &ConfigRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *ConfigRevisionClient) UpdateOneID(id int) *ConfigRevisionUpdateOne {
+	mutation := newConfigRevisionMutation(c.config, OpUpdateOne, withConfigRevisionID(id))
+	return &ConfigRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for ConfigRevision.
+func (c *ConfigRevisionClient) Delete() *ConfigRevisionDelete {
+	mutation := newConfigRevisionMutation(c.config, OpDelete)
+	return &ConfigRevisionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *ConfigRevisionClient) DeleteOne(_m *ConfigRevision) *ConfigRevisionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *ConfigRevisionClient) DeleteOneID(id int) *ConfigRevisionDeleteOne {
+	builder := c.Delete().Where(configrevision.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &ConfigRevisionDeleteOne{builder}
+}
+
+// Query returns a query builder for ConfigRevision.
+func (c *ConfigRevisionClient) Query() *ConfigRevisionQuery {
+	return &ConfigRevisionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeConfigRevision},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a ConfigRevision entity by its id.
+func (c *ConfigRevisionClient) Get(ctx context.Context, id int) (*ConfigRevision, error) {
+	return c.Query().Where(configrevision.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *ConfigRevisionClient) GetX(ctx context.Context, id int) *ConfigRevision {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *ConfigRevisionClient) Hooks() []Hook {
+	return c.hooks.ConfigRevision
+}
+
+// Interceptors returns the client interceptors.
+func (c *ConfigRevisionClient) Interceptors() []Interceptor {
+	return c.inters.ConfigRevision
+}
+
+func (c *ConfigRevisionClient) mutate(ctx context.Context, m *ConfigRevisionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&ConfigRevisionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&ConfigRevisionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&ConfigRevisionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&ConfigRevisionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown ConfigRevision mutation op: %q", m.Op())
 	}
 }
 
@@ -1350,6 +1499,139 @@ func (c *NodeGroupClient) mutate(ctx context.Context, m *NodeGroupMutation) (Val
 	}
 }
 
+// NoticeClient is a client for the Notice schema.
+type NoticeClient struct {
+	config
+}
+
+// NewNoticeClient returns a client for the Notice from the given config.
+func NewNoticeClient(c config) *NoticeClient {
+	return &NoticeClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `notice.Hooks(f(g(h())))`.
+func (c *NoticeClient) Use(hooks ...Hook) {
+	c.hooks.Notice = append(c.hooks.Notice, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `notice.Intercept(f(g(h())))`.
+func (c *NoticeClient) Intercept(interceptors ...Interceptor) {
+	c.inters.Notice = append(c.inters.Notice, interceptors...)
+}
+
+// Create returns a builder for creating a Notice entity.
+func (c *NoticeClient) Create() *NoticeCreate {
+	mutation := newNoticeMutation(c.config, OpCreate)
+	return &NoticeCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of Notice entities.
+func (c *NoticeClient) CreateBulk(builders ...*NoticeCreate) *NoticeCreateBulk {
+	return &NoticeCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *NoticeClient) MapCreateBulk(slice any, setFunc func(*NoticeCreate, int)) *NoticeCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &NoticeCreateBulk{err: fmt.Errorf("calling to NoticeClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*NoticeCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &NoticeCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for Notice.
+func (c *NoticeClient) Update() *NoticeUpdate {
+	mutation := newNoticeMutation(c.config, OpUpdate)
+	return &NoticeUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *NoticeClient) UpdateOne(_m *Notice) *NoticeUpdateOne {
+	mutation := newNoticeMutation(c.config, OpUpdateOne, withNotice(_m))
+	return &NoticeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *NoticeClient) UpdateOneID(id int) *NoticeUpdateOne {
+	mutation := newNoticeMutation(c.config, OpUpdateOne, withNoticeID(id))
+	return &NoticeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for Notice.
+func (c *NoticeClient) Delete() *NoticeDelete {
+	mutation := newNoticeMutation(c.config, OpDelete)
+	return &NoticeDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *NoticeClient) DeleteOne(_m *Notice) *NoticeDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *NoticeClient) DeleteOneID(id int) *NoticeDeleteOne {
+	builder := c.Delete().Where(notice.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &NoticeDeleteOne{builder}
+}
+
+// Query returns a query builder for Notice.
+func (c *NoticeClient) Query() *NoticeQuery {
+	return &NoticeQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeNotice},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a Notice entity by its id.
+func (c *NoticeClient) Get(ctx context.Context, id int) (*Notice, error) {
+	return c.Query().Where(notice.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *NoticeClient) GetX(ctx context.Context, id int) *Notice {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *NoticeClient) Hooks() []Hook {
+	return c.hooks.Notice
+}
+
+// Interceptors returns the client interceptors.
+func (c *NoticeClient) Interceptors() []Interceptor {
+	return c.inters.Notice
+}
+
+func (c *NoticeClient) mutate(ctx context.Context, m *NoticeMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&NoticeCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&NoticeUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&NoticeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&NoticeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown Notice mutation op: %q", m.Op())
+	}
+}
+
 // ProcClient is a client for the Proc schema.
 type ProcClient struct {
 	config
@@ -1752,11 +2034,11 @@ func (c *StatClient) mutate(ctx context.Context, m *StatMutation) (Value, error)
 // hooks and interceptors per client, for fast access.
 type (
 	hooks struct {
-		Account, Instruction, Job, JobLatestLog, JobLock, JobLog, Node, NodeGroup, Proc,
-		Session, Stat []ent.Hook
+		Account, ConfigRevision, Instruction, Job, JobLatestLog, JobLock, JobLog, Node,
+		NodeGroup, Notice, Proc, Session, Stat []ent.Hook
 	}
 	inters struct {
-		Account, Instruction, Job, JobLatestLog, JobLock, JobLog, Node, NodeGroup, Proc,
-		Session, Stat []ent.Interceptor
+		Account, ConfigRevision, Instruction, Job, JobLatestLog, JobLock, JobLog, Node,
+		NodeGroup, Notice, Proc, Session, Stat []ent.Interceptor
 	}
 )

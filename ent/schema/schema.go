@@ -154,8 +154,6 @@ func (JobLatestLog) Fields() []ent.Field {
 		field.String("node_id").MaxLen(128).Default(""),
 		field.String("hostname").MaxLen(255).Default(""),
 		field.String("ip").MaxLen(64).Default(""),
-		field.Text("command").Optional(),
-		field.Text("output").Optional(),
 		field.Bool("success").Default(false),
 		field.Time("begin_time").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 		field.Time("end_time").SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
@@ -284,7 +282,7 @@ func (Proc) Indexes() []ent.Index {
 	}
 }
 
-// Instruction 存储低频指令与通知（once / csctl / notice），自增 ID 作为轮询游标。
+// Instruction 存储低频控制指令（once / csctl），自增 ID 作为轮询游标。
 type Instruction struct {
 	ent.Schema
 }
@@ -301,5 +299,36 @@ func (Instruction) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("kind"),
 		index.Fields("created_at"),
+	}
+}
+
+// Notice 存储任务失败通知等异步消息，与控制指令分表，避免告警写入阻塞 once/csctl。
+type Notice struct {
+	ent.Schema
+}
+
+func (Notice) Fields() []ent.Field {
+	return []ent.Field{
+		field.Text("payload").Optional(),
+		field.Time("created_at").Default(nowUTC).Immutable().SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
+	}
+}
+
+func (Notice) Indexes() []ent.Index {
+	return []ent.Index{
+		index.Fields("created_at"),
+	}
+}
+
+// ConfigRevision 保存任务/分组配置的全局单调版本号。
+// 单行表（固定 id=1），每次任务或分组写操作在同一事务内递增，供节点对账短路全量拉取。
+type ConfigRevision struct {
+	ent.Schema
+}
+
+func (ConfigRevision) Fields() []ent.Field {
+	return []ent.Field{
+		field.Int64("revision").Default(0),
+		field.Time("updated_at").Default(nowUTC).UpdateDefault(nowUTC).SchemaType(map[string]string{dialect.MySQL: mysqlDateTime3}),
 	}
 }

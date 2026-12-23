@@ -16,7 +16,6 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/go-gomail/gomail"
-	"github.com/go-sql-driver/mysql"
 	"github.com/gofrs/uuid"
 
 	"github.com/shunfei/cronsun/event"
@@ -140,6 +139,23 @@ type Conf struct {
 	Cluster bool
 
 	Security *Security
+
+	// Server 为 node 连接控制面内部 API 的配置（node 进程使用）。
+	Server *NodeClientConfig
+	// NodeAPI 为控制面（web）暴露给 node 的内部 API 配置（web 进程使用）。
+	NodeAPI *NodeAPIConfig
+}
+
+// NodeClientConfig 描述 node 侧连接控制面 API 的配置。
+type NodeClientConfig struct {
+	Addr  string
+	Token string
+}
+
+// NodeAPIConfig 描述控制面侧监听 node 内部 API 的配置。
+type NodeAPIConfig struct {
+	BindAddr string
+	Token    string
 }
 
 const (
@@ -215,16 +231,17 @@ func (c *SQLConfig) Normalize() (driver, dsn string, err error) {
 			if dbName == "" {
 				return "", "", errors.New("Sql.Database is required for mysql")
 			}
-			mc := mysql.NewConfig()
-			mc.User = c.User
-			mc.Passwd = c.Password
-			mc.Net = "tcp"
-			mc.Addr = net.JoinHostPort(host, strconv.Itoa(port))
-			mc.DBName = dbName
-			mc.ParseTime = true
-			mc.Loc = time.UTC
-			mc.Params = map[string]string{"charset": "utf8mb4"}
-			dsn = mc.FormatDSN()
+			// 手工拼装与 mysql.Config.FormatDSN 等价的 DSN，避免 conf 包引入数据库驱动依赖。
+			var auth string
+			if c.User != "" {
+				auth = c.User
+				if c.Password != "" {
+					auth += ":" + c.Password
+				}
+				auth += "@"
+			}
+			dsn = auth + "tcp(" + net.JoinHostPort(host, strconv.Itoa(port)) + ")/" +
+				url.PathEscape(dbName) + "?charset=utf8mb4&loc=UTC&parseTime=true"
 		}
 	case sqlDriverPostgres, "postgresql", "pg":
 		driver = sqlDriverPostgres
@@ -393,12 +410,15 @@ func (c *Conf) parse(confFile string) error {
 	if c.SQL == nil {
 		c.SQL = c.Sql
 	}
-	if _, _, err := c.SQL.Normalize(); err != nil {
-		return err
-	}
-	c.Sql = c.SQL
-	if c.Cluster && c.SQL.Driver == sqlDriverSQLite3 {
-		return errors.New("sqlite3 only supports single-node deployment; use mysql or postgres for cluster mode")
+	// SQL 配置对通过控制面 API 工作的 node 不是必需的，仅在使用 SQL 存储的进程要求必填。
+	if c.SQL != nil {
+		if _, _, err := c.SQL.Normalize(); err != nil {
+			return err
+		}
+		c.Sql = c.SQL
+		if c.Cluster && c.SQL.Driver == sqlDriverSQLite3 {
+			return errors.New("sqlite3 only supports single-node deployment; use mysql or postgres for cluster mode")
+		}
 	}
 
 	if c.TTL <= 0 {

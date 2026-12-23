@@ -24,6 +24,7 @@ import (
 
 	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
+	"github.com/shunfei/cronsun/storage/sqlstore"
 )
 
 var testServer *httptest.Server
@@ -102,10 +103,10 @@ func setupAndRun(m *testing.M) (int, error) {
 		return 1, err
 	}
 
-	if err := cronsun.Init(confFile, false); err != nil {
+	if err := sqlstore.Init(confFile, false); err != nil {
 		return 1, fmt.Errorf("initialize cronsun with %s(%s): %w", sqlDriver, sqlDSN, err)
 	}
-	if err := cronsun.GetSQLStorage().Reset(context.Background()); err != nil {
+	if err := sqlstore.GetStorage().Reset(context.Background()); err != nil {
 		return 1, fmt.Errorf("reset sql storage: %w", err)
 	}
 	EnsureJobLogIndex()
@@ -117,7 +118,7 @@ func setupAndRun(m *testing.M) (int, error) {
 	testServer = httptest.NewServer(srv.Handler)
 	defer func() {
 		testServer.Close()
-		_ = cronsun.CloseSQL()
+		_ = sqlstore.Close()
 	}()
 
 	return m.Run(), nil
@@ -239,7 +240,7 @@ func resetTestState(t *testing.T) {
 	conf.Get().Web.LogCleaner.EveryMinute = 0
 	conf.Get().Web.LogCleaner.ExpirationDays = 3
 
-	require.NoError(t, cronsun.GetSQLStorage().Reset(context.Background()))
+	require.NoError(t, sqlstore.GetStorage().Reset(context.Background()))
 	EnsureJobLogIndex()
 	require.NoError(t, checkAuthBasicData())
 }
@@ -249,7 +250,7 @@ func insertJobLogDoc(t *testing.T, l *cronsun.JobLog) {
 	if l.ID == "" {
 		l.ID = cronsun.NextID()
 	}
-	create := cronsun.GetSQLStorage().Client().JobLog.Create().
+	create := sqlstore.GetStorage().Client().JobLog.Create().
 		SetLogID(l.ID).
 		SetJobID(l.JobID).
 		SetJobGroup(l.JobGroup).
@@ -275,7 +276,7 @@ func insertJobLatestLogDoc(t *testing.T, l *cronsun.JobLatestLog) {
 	if l.ID == "" {
 		l.ID = cronsun.NextID()
 	}
-	create := cronsun.GetSQLStorage().Client().JobLatestLog.Create().
+	create := sqlstore.GetStorage().Client().JobLatestLog.Create().
 		SetLogID(l.ID).
 		SetRefLogID(l.RefLogID).
 		SetJobID(l.JobID).
@@ -285,8 +286,6 @@ func insertJobLatestLogDoc(t *testing.T, l *cronsun.JobLatestLog) {
 		SetNodeID(l.Node).
 		SetHostname(l.Hostname).
 		SetIP(l.IP).
-		SetCommand(l.Command).
-		SetOutput(l.Output).
 		SetSuccess(l.Success).
 		SetBeginTime(l.BeginTime).
 		SetEndTime(l.EndTime)

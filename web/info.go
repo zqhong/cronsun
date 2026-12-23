@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/shunfei/cronsun"
+	"github.com/shunfei/cronsun/storage/sqlstore"
 )
 
 type Info struct{}
@@ -77,20 +78,16 @@ const (
 
 // readyzHandler 检查 SQL 依赖可用性，并附带当前心跳活跃节点数，供就绪探针判断。
 func readyzHandler(w http.ResponseWriter, r *http.Request) {
-	storage := cronsun.GetSQLStorage()
-	if storage == nil || storage.DB() == nil {
-		outJSONWithCode(w, http.StatusServiceUnavailable, map[string]string{
-			healthStatusKey: healthStatusNotReady,
-			healthErrorKey:  "sql storage is not initialized",
-		})
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := storage.DB().PingContext(ctx); err != nil {
+	if err := sqlstore.Ping(ctx); err != nil {
+		msg := err.Error()
+		if errors.Is(err, cronsun.ErrNotInitialized) {
+			msg = "sql storage is not initialized"
+		}
 		outJSONWithCode(w, http.StatusServiceUnavailable, map[string]string{
 			healthStatusKey: healthStatusNotReady,
-			healthErrorKey:  err.Error(),
+			healthErrorKey:  msg,
 		})
 		return
 	}
@@ -104,9 +101,8 @@ func readyzHandler(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		now := time.Now().UTC()
 		for _, n := range nodes {
-			if n != nil && n.Alived && n.ExpireAt.After(now) {
+			if n != nil && n.Connected {
 				nodesAlive++
 			}
 		}

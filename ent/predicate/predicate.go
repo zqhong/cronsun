@@ -9,6 +9,9 @@ import (
 // Account is the predicate function for account builders.
 type Account func(*sql.Selector)
 
+// ConfigRevision is the predicate function for configrevision builders.
+type ConfigRevision func(*sql.Selector)
+
 // Instruction is the predicate function for instruction builders.
 type Instruction func(*sql.Selector)
 
@@ -29,6 +32,9 @@ type Node func(*sql.Selector)
 
 // NodeGroup is the predicate function for nodegroup builders.
 type NodeGroup func(*sql.Selector)
+
+// Notice is the predicate function for notice builders.
+type Notice func(*sql.Selector)
 
 // Proc is the predicate function for proc builders.
 type Proc func(*sql.Selector)

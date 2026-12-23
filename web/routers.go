@@ -10,6 +10,7 @@ import (
 	"github.com/gorilla/mux"
 
 	"github.com/shunfei/cronsun"
+	"github.com/shunfei/cronsun/storage/sqlstore"
 )
 
 func GetVersion(ctx *Context) {
@@ -182,7 +183,10 @@ func healthzHandler(w http.ResponseWriter, _ *http.Request) {
 
 func metricsHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	_, _ = w.Write([]byte(cronsun.PrometheusMetrics(r.Context())))
+	var b strings.Builder
+	b.WriteString(cronsun.PrometheusMetrics(r.Context()))
+	sqlstore.AppendMetrics(r.Context(), &b)
+	_, _ = w.Write([]byte(b.String()))
 }
 
 func notFoundHandler(c *Context) {

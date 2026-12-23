@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/shunfei/cronsun"
+	"github.com/shunfei/cronsun/conf"
+	"github.com/shunfei/cronsun/nodeapi"
 )
 
 var (
@@ -51,7 +54,13 @@ Available Commands:
 			exclude = strings.Split(nodeExclude, spliter)
 		}
 
-		err = cronsun.PutCsctl(&cronsun.CsctlCmd{
+		srv := conf.Get().Server
+		if srv == nil || srv.Addr == "" || srv.Token == "" {
+			ea.Exitf("Server.Addr and Server.Token are required in config")
+		}
+		client := nodeapi.NewClient(srv.Addr, srv.Token)
+		defer client.CloseIdleConnections()
+		err = client.Coordinator().PutCsctl(context.Background(), &cronsun.CsctlCmd{
 			Cmd:     nc,
 			Include: include,
 			Exclude: exclude,

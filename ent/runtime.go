@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/shunfei/cronsun/ent/account"
+	"github.com/shunfei/cronsun/ent/configrevision"
 	"github.com/shunfei/cronsun/ent/instruction"
 	"github.com/shunfei/cronsun/ent/job"
 	"github.com/shunfei/cronsun/ent/joblatestlog"
@@ -13,6 +14,7 @@ import (
 	"github.com/shunfei/cronsun/ent/joblog"
 	"github.com/shunfei/cronsun/ent/node"
 	"github.com/shunfei/cronsun/ent/nodegroup"
+	"github.com/shunfei/cronsun/ent/notice"
 	"github.com/shunfei/cronsun/ent/proc"
 	"github.com/shunfei/cronsun/ent/schema"
 	"github.com/shunfei/cronsun/ent/session"
@@ -89,6 +91,18 @@ func init() {
 	accountDescCreateTime := accountFields[8].Descriptor()
 	// account.DefaultCreateTime holds the default value on creation for the create_time field.
 	account.DefaultCreateTime = accountDescCreateTime.Default.(func() time.Time)
+	configrevisionFields := schema.ConfigRevision{}.Fields()
+	_ = configrevisionFields
+	// configrevisionDescRevision is the schema descriptor for revision field.
+	configrevisionDescRevision := configrevisionFields[0].Descriptor()
+	// configrevision.DefaultRevision holds the default value on creation for the revision field.
+	configrevision.DefaultRevision = configrevisionDescRevision.Default.(int64)
+	// configrevisionDescUpdatedAt is the schema descriptor for updated_at field.
+	configrevisionDescUpdatedAt := configrevisionFields[1].Descriptor()
+	// configrevision.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	configrevision.DefaultUpdatedAt = configrevisionDescUpdatedAt.Default.(func() time.Time)
+	// configrevision.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	configrevision.UpdateDefaultUpdatedAt = configrevisionDescUpdatedAt.UpdateDefault.(func() time.Time)
 	instructionFields := schema.Instruction{}.Fields()
 	_ = instructionFields
 	// instructionDescKind is the schema descriptor for kind field.
@@ -274,7 +288,7 @@ func init() {
 	// joblatestlog.IPValidator is a validator for the "ip" field. It is called by the builders before save.
 	joblatestlog.IPValidator = joblatestlogDescIP.Validators[0].(func(string) error)
 	// joblatestlogDescSuccess is the schema descriptor for success field.
-	joblatestlogDescSuccess := joblatestlogFields[11].Descriptor()
+	joblatestlogDescSuccess := joblatestlogFields[9].Descriptor()
 	// joblatestlog.DefaultSuccess holds the default value on creation for the success field.
 	joblatestlog.DefaultSuccess = joblatestlogDescSuccess.Default.(bool)
 	joblockFields := schema.JobLock{}.Fields()
@@ -469,6 +483,12 @@ func init() {
 	nodegroup.DefaultUpdatedAt = nodegroupDescUpdatedAt.Default.(func() time.Time)
 	// nodegroup.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	nodegroup.UpdateDefaultUpdatedAt = nodegroupDescUpdatedAt.UpdateDefault.(func() time.Time)
+	noticeFields := schema.Notice{}.Fields()
+	_ = noticeFields
+	// noticeDescCreatedAt is the schema descriptor for created_at field.
+	noticeDescCreatedAt := noticeFields[1].Descriptor()
+	// notice.DefaultCreatedAt holds the default value on creation for the created_at field.
+	notice.DefaultCreatedAt = noticeDescCreatedAt.Default.(func() time.Time)
 	procFields := schema.Proc{}.Fields()
 	_ = procFields
 	// procDescNodeID is the schema descriptor for node_id field.

@@ -74,7 +74,11 @@ func (n *Node) Exist() (pid int, err error) {
 		}
 		return -1, err
 	}
-	if !node.ExpireAt.After(time.Now()) {
+	alive, err := store.IsAlive(context.Background(), n.ID)
+	if err != nil {
+		return -1, err
+	}
+	if !alive {
 		return -1, nil
 	}
 

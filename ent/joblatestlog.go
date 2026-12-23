@@ -35,10 +35,6 @@ type JobLatestLog struct {
 	Hostname string `json:"hostname,omitempty"`
 	// IP holds the value of the "ip" field.
 	IP string `json:"ip,omitempty"`
-	// Command holds the value of the "command" field.
-	Command string `json:"command,omitempty"`
-	// Output holds the value of the "output" field.
-	Output string `json:"output,omitempty"`
 	// Success holds the value of the "success" field.
 	Success bool `json:"success,omitempty"`
 	// BeginTime holds the value of the "begin_time" field.
@@ -59,7 +55,7 @@ func (*JobLatestLog) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case joblatestlog.FieldID:
 			values[i] = new(sql.NullInt64)
-		case joblatestlog.FieldLogID, joblatestlog.FieldRefLogID, joblatestlog.FieldJobID, joblatestlog.FieldJobGroup, joblatestlog.FieldRunUser, joblatestlog.FieldName, joblatestlog.FieldNodeID, joblatestlog.FieldHostname, joblatestlog.FieldIP, joblatestlog.FieldCommand, joblatestlog.FieldOutput:
+		case joblatestlog.FieldLogID, joblatestlog.FieldRefLogID, joblatestlog.FieldJobID, joblatestlog.FieldJobGroup, joblatestlog.FieldRunUser, joblatestlog.FieldName, joblatestlog.FieldNodeID, joblatestlog.FieldHostname, joblatestlog.FieldIP:
 			values[i] = new(sql.NullString)
 		case joblatestlog.FieldBeginTime, joblatestlog.FieldEndTime, joblatestlog.FieldCleanup:
 			values[i] = new(sql.NullTime)
@@ -137,18 +133,6 @@ func (_m *JobLatestLog) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field ip", values[i])
 			} else if value.Valid {
 				_m.IP = value.String
-			}
-		case joblatestlog.FieldCommand:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field command", values[i])
-			} else if value.Valid {
-				_m.Command = value.String
-			}
-		case joblatestlog.FieldOutput:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field output", values[i])
-			} else if value.Valid {
-				_m.Output = value.String
 			}
 		case joblatestlog.FieldSuccess:
 			if value, ok := values[i].(*sql.NullBool); !ok {
@@ -237,12 +221,6 @@ func (_m *JobLatestLog) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("ip=")
 	builder.WriteString(_m.IP)
-	builder.WriteString(", ")
-	builder.WriteString("command=")
-	builder.WriteString(_m.Command)
-	builder.WriteString(", ")
-	builder.WriteString("output=")
-	builder.WriteString(_m.Output)
 	builder.WriteString(", ")
 	builder.WriteString("success=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Success))

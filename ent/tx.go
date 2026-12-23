@@ -14,6 +14,8 @@ type Tx struct {
 	config
 	// Account is the client for interacting with the Account builders.
 	Account *AccountClient
+	// ConfigRevision is the client for interacting with the ConfigRevision builders.
+	ConfigRevision *ConfigRevisionClient
 	// Instruction is the client for interacting with the Instruction builders.
 	Instruction *InstructionClient
 	// Job is the client for interacting with the Job builders.
@@ -28,6 +30,8 @@ type Tx struct {
 	Node *NodeClient
 	// NodeGroup is the client for interacting with the NodeGroup builders.
 	NodeGroup *NodeGroupClient
+	// Notice is the client for interacting with the Notice builders.
+	Notice *NoticeClient
 	// Proc is the client for interacting with the Proc builders.
 	Proc *ProcClient
 	// Session is the client for interacting with the Session builders.
@@ -166,6 +170,7 @@ func (tx *Tx) Client() *Client {
 
 func (tx *Tx) init() {
 	tx.Account = NewAccountClient(tx.config)
+	tx.ConfigRevision = NewConfigRevisionClient(tx.config)
 	tx.Instruction = NewInstructionClient(tx.config)
 	tx.Job = NewJobClient(tx.config)
 	tx.JobLatestLog = NewJobLatestLogClient(tx.config)
@@ -173,6 +178,7 @@ func (tx *Tx) init() {
 	tx.JobLog = NewJobLogClient(tx.config)
 	tx.Node = NewNodeClient(tx.config)
 	tx.NodeGroup = NewNodeGroupClient(tx.config)
+	tx.Notice = NewNoticeClient(tx.config)
 	tx.Proc = NewProcClient(tx.config)
 	tx.Session = NewSessionClient(tx.config)
 	tx.Stat = NewStatClient(tx.config)

@@ -1,4 +1,4 @@
-package cronsun
+package sqlstore
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/shunfei/cronsun"
 	"github.com/shunfei/cronsun/conf"
 )
 
@@ -140,7 +141,7 @@ func TestSQLMarkProcKilledDoesNotResurrectDeletedProc(t *testing.T) {
 	ctx := context.Background()
 	coord := s.Coordinator()
 
-	p := &Process{
+	p := &cronsun.Process{
 		ID: "101", JobID: "j1", Group: "g1", NodeID: "n1",
 		Time: time.Now().UTC().Truncate(time.Millisecond),
 	}
@@ -154,7 +155,7 @@ func TestSQLMarkProcKilledDoesNotResurrectDeletedProc(t *testing.T) {
 	// 任务结束删除记录后，MarkProcKilled 必须返回 ErrNotFound，且不能复活记录。
 	require.NoError(t, coord.DeleteProc(ctx, p))
 	err = coord.MarkProcKilled(ctx, p)
-	assert.ErrorIs(t, err, ErrNotFound)
+	assert.ErrorIs(t, err, cronsun.ErrNotFound)
 
 	procs, err := coord.ListProcs(ctx, "")
 	require.NoError(t, err)
@@ -176,11 +177,11 @@ func TestSQLWritesTimestampsInUTC(t *testing.T) {
 	ctx := context.Background()
 	repo := s.Repository()
 
-	require.NoError(t, repo.Jobs.Put(ctx, &Job{ID: "j1", Name: "j1", Group: "g1", Command: "true"}))
-	require.NoError(t, repo.Groups.Put(ctx, &Group{ID: "ng1", Name: "ng1"}))
+	require.NoError(t, repo.Jobs.Put(ctx, &cronsun.Job{ID: "j1", Name: "j1", Group: "g1", Command: "true"}))
+	require.NoError(t, repo.Groups.Put(ctx, &cronsun.Group{ID: "ng1", Name: "ng1"}))
 	require.NoError(t, s.Coordinator().PutOnce(ctx, "g1", "j1", "n1"))
-	require.NoError(t, repo.Accounts.Create(ctx, &Account{
-		Role: Developer, Email: "a@b.c", Status: UserActived, Salt: "salt",
+	require.NoError(t, repo.Accounts.Create(ctx, &cronsun.Account{
+		Role: cronsun.Developer, Email: "a@b.c", Status: cronsun.UserActived, Salt: "salt",
 	}))
 
 	checks := []struct {
@@ -219,7 +220,7 @@ func TestSQLJobLogLatestByJobsBatched(t *testing.T) {
 	repo := s.Repository()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
-	refs := make([]JobRef, 0, 6)
+	refs := make([]cronsun.JobRef, 0, 6)
 	for i := range 5 {
 		group := "g1"
 		if i == 3 {
@@ -228,13 +229,13 @@ func TestSQLJobLogLatestByJobsBatched(t *testing.T) {
 		id := fmt.Sprintf("job-%d", i)
 		logID := "log-" + id
 		at := now.Add(time.Duration(i) * time.Millisecond)
-		require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+		require.NoError(t, repo.JobLogs.Create(ctx, &cronsun.JobLog{
 			ID: logID, JobID: id, JobGroup: group, Name: id,
 			Node: "n1", Hostname: "h1", IP: "10.0.0.1",
 			Command: "true", Output: "ok", Success: true,
 			BeginTime: at, EndTime: at.Add(time.Millisecond),
 		}))
-		refs = append(refs, JobRef{Group: group, ID: id})
+		refs = append(refs, cronsun.JobRef{Group: group, ID: id})
 	}
 	refs = append(refs, refs[0]) // 重复引用应被忽略
 
@@ -255,7 +256,7 @@ func TestSQLJobLogLatestByJobsSameBeginTimeUsesIDOrder(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
 	for _, node := range []string{"n1", "n2"} {
-		require.NoError(t, repo.JobLogs.Create(ctx, &JobLog{
+		require.NoError(t, repo.JobLogs.Create(ctx, &cronsun.JobLog{
 			ID: "log-" + node, JobID: "j1", JobGroup: "g1", Name: "j1",
 			Node: node, Hostname: "h-" + node, IP: "10.0.0.1",
 			Command: "true", Output: node, Success: true,
@@ -263,10 +264,10 @@ func TestSQLJobLogLatestByJobsSameBeginTimeUsesIDOrder(t *testing.T) {
 		}))
 	}
 
-	m, err := repo.JobLogs.LatestByJobs(ctx, []JobRef{{Group: "g1", ID: "j1"}})
+	m, err := repo.JobLogs.LatestByJobs(ctx, []cronsun.JobRef{{Group: "g1", ID: "j1"}})
 	require.NoError(t, err)
 	require.Len(t, m, 1)
-	latest := m[JobRef{Group: "g1", ID: "j1"}.Key()]
+	latest := m[cronsun.JobRef{Group: "g1", ID: "j1"}.Key()]
 	require.NotNil(t, latest)
 	assert.Equal(t, "n2", latest.Node)
 	assert.Equal(t, "log-n2", latest.RefLogID)

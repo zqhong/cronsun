@@ -16,6 +16,11 @@ type Repository struct {
 	Accounts AccountStore
 	Sessions SessionStore
 	Stats    StatStore
+	Revision RevisionStore
+	// Snapshot 可选：控制面按节点推送裁剪后的配置快照。
+	Snapshot SnapshotFetcher
+	// Events 可选：控制面长连接事件推送，用于替代高频轮询。
+	Events EventWatcher
 }
 
 // JobStore 负责任务的持久化 CRUD 与乐观锁。
@@ -53,14 +58,19 @@ type GroupStore interface {
 type NodeStore interface {
 	Get(ctx context.Context, id string) (*Node, error)
 	List(ctx context.Context) ([]*Node, error)
-	Upsert(ctx context.Context, node *Node) error
 	Delete(ctx context.Context, id string) error
 	IsAlive(ctx context.Context, id string) (bool, error)
-	// Touch 更新节点心跳过期时间并标记在线；节点记录不存在时返回 false。
-	Touch(ctx context.Context, id string, expireAt time.Time) (bool, error)
+	// Upsert 写入节点元信息。在线节点的过期时间仅由 Touch 维护，
+	// 离线（Alived=false）时清空过期时间。
+	Upsert(ctx context.Context, node *Node) error
+	// Touch 按 ttl 为节点续期并标记在线，过期时间由存储层统一使用数据库时间计算；
+	// 节点记录不存在时返回 false。
+	Touch(ctx context.Context, id string, ttl time.Duration) (bool, error)
 	// MarkOffline 仅当节点仍为在线且心跳已过期时将其标记为离线并返回 true，
 	// 用于多 Web 实例下节点掉线告警去重。
-	MarkOffline(ctx context.Context, id string, now time.Time) (bool, error)
+	MarkOffline(ctx context.Context, id string) (bool, error)
+	// ListExpired 返回仍标记在线但心跳已过期的节点，用于掉线告警扫描。
+	ListExpired(ctx context.Context) ([]*Node, error)
 }
 
 // JobLogFilter 描述日志查询条件，避免业务层直接拼装底层数据库查询语句。
@@ -169,6 +179,32 @@ type SessionStore interface {
 	// Touch 仅在会话存在且未过期时延长其过期时间，不能重新创建已删除的会话。
 	Touch(ctx context.Context, key string, ttl time.Duration) (bool, error)
 	Delete(ctx context.Context, key string) error
+}
+
+// RevisionStore 暴露任务/分组配置的全局单调版本号，供节点对账短路全量拉取。
+type RevisionStore interface {
+	// Revision 返回当前配置版本号；版本行未初始化时返回 ErrNotFound。
+	Revision(ctx context.Context) (int64, error)
+}
+
+// NodeSnapshot 是按节点裁剪后的配置快照。
+type NodeSnapshot struct {
+	// Revision 为快照对应的全局配置版本号；0 表示版本未知，节点不应据此跳过后续拉取。
+	Revision int64
+	// NotModified 为 true 时表示 revision 未变化，Groups/Jobs 为空。
+	NotModified bool
+	Groups      []*Group
+	Jobs        []*Job
+}
+
+// SnapshotFetcher 按节点拉取配置快照；控制面可通过 RPC 实现以减少节点全量查库。
+type SnapshotFetcher interface {
+	FetchSnapshot(ctx context.Context, nodeID string, revision int64, revisionKnown bool) (*NodeSnapshot, error)
+}
+
+// JobLogReporter 可选地合并日志写入与统计累计为一次上报（如节点通过控制面 API 上报）。
+type JobLogReporter interface {
+	Report(ctx context.Context, log *JobLog, date string, success bool) error
 }
 
 // StatStore 负责任务执行统计。
